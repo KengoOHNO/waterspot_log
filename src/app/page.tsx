@@ -1,6 +1,6 @@
-﻿'use client';
+'use client';
 
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import type { User } from '@supabase/supabase-js';
@@ -41,6 +41,9 @@ import {
   RotateCcw,
   RefreshCw,
   Trash2,
+  ArrowUp,
+  ArrowDown,
+  Flame,
 } from 'lucide-react';
 
 type ReactionKey =
@@ -51,7 +54,17 @@ type ReactionKey =
   | 'geology_interest'
   | 'pure_water';
 
-type SpringSpot = {
+type ReactionCounts = {
+  visited_count: number;
+  want_to_go_count: number;
+  scenic_count: number;
+  tourism_count: number;
+  geology_interest_count: number;
+  pure_water_count: number;
+  total_reactions: number;
+};
+
+type SpringSpot = ReactionCounts & {
   id: string;
   name: string;
   topography_type: string;
@@ -72,13 +85,6 @@ type SpringSpot = {
   latest_flow_status: string | null;
   latest_discharge_l_min: number | null;
   latest_observed_at: string | null;
-  visited_count: number;
-  want_to_go_count: number;
-  scenic_count: number;
-  tourism_count: number;
-  geology_interest_count: number;
-  pure_water_count: number;
-  total_reactions: number;
 };
 
 type DischargeLog = {
@@ -125,6 +131,14 @@ type RankingTab =
   | 'geology_interest'
   | 'pure_water';
 
+type RankingPeriod = 'all' | '7d' | '24h';
+
+const RANKING_PERIODS: { key: RankingPeriod; label: string }[] = [
+  { key: 'all', label: '全期間' },
+  { key: '7d', label: '今週 (7日)' },
+  { key: '24h', label: '急上昇 (24h)' },
+];
+
 const RANKING_TABS: { key: RankingTab; label: string }[] = [
   { key: 'total', label: '総合人気' },
   { key: 'visited', label: '行った！' },
@@ -138,7 +152,7 @@ const RANKING_TABS: { key: RankingTab; label: string }[] = [
 const EVALUATION_TAGS: {
   key: Exclude<ReactionKey, 'visited' | 'want_to_go'>;
   label: string;
-  countField: keyof SpringSpot;
+  countField: keyof ReactionCounts;
   Icon: React.ComponentType<{ className?: string }>;
 }[] = [
   { key: 'scenic', label: '絶景・景観', countField: 'scenic_count', Icon: Eye },
@@ -321,6 +335,17 @@ function formatDateTime(isoString: string | null): string {
     day: '2-digit',
     hour: '2-digit',
     minute: '2-digit',
+  });
+}
+
+function formatClockTime(isoString: string | null): string {
+  if (!isoString) return '--:--:--';
+  const d = new Date(isoString);
+  if (Number.isNaN(d.getTime())) return '--:--:--';
+  return d.toLocaleTimeString('ja-JP', {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
   });
 }
 
@@ -546,6 +571,12 @@ export default function SuimyakuMapPage() {
   const editPreviewMarkerRef = useRef<maplibregl.Marker | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Realtime 同期用 ref
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const selectedSpotIdRef = useRef<string | null>(null);
+  const rankingPeriodRef = useRef<RankingPeriod>('all');
+  const prevRanksRef = useRef<Record<string, Record<string, number>>>({});
+
   // 認証・管理者権限ステート
   const [currentUser, setCurrentUser] = useState<User | null>(null);
   const [isAdmin, setIsAdmin] = useState(false);
@@ -568,7 +599,7 @@ export default function SuimyakuMapPage() {
   const [isLocatingGps, setIsLocatingGps] = useState(false);
   const [gpsError, setGpsError] = useState<string | null>(null);
 
-  // スポット・履歴・ランキング・フィルタ・凡例ステート
+  // スポット・履歴・リアルタイムランキング・フィルタ・凡例ステート
   const [spots, setSpots] = useState<SpringSpot[]>([]);
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [onlyMeisui, setOnlyMeisui] = useState<boolean>(false);
@@ -577,6 +608,16 @@ export default function SuimyakuMapPage() {
   const [showRecentUpdates, setShowRecentUpdates] = useState(false);
   const [showRanking, setShowRanking] = useState(false);
   const [rankingTab, setRankingTab] = useState<RankingTab>('total');
+  const [rankingPeriod, setRankingPeriod] = useState<RankingPeriod>('all');
+  const [recentReactionMap, setRecentReactionMap] = useState<Record<string, ReactionCounts>>({});
+  const [isLoadingRecentRanks, setIsLoadingRecentRanks] = useState(false);
+  const [realtimeStatus, setRealtimeStatus] = useState<'connecting' | 'live' | 'offline'>(
+    'connecting'
+  );
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [liveFlashBanner, setLiveFlashBanner] = useState<string | null>(null);
+  const [rankDeltas, setRankDeltas] = useState<Record<string, number>>({});
+  const [highlightedSpotIds, setHighlightedSpotIds] = useState<Record<string, boolean>>({});
   const [showLegend, setShowLegend] = useState(true);
 
   // スポット情報＆位置調整編集＆削除用ステート（管理者限定）
@@ -631,6 +672,14 @@ export default function SuimyakuMapPage() {
   const [comment, setComment] = useState('');
   const [logError, setLogError] = useState<string | null>(null);
   const [isSavingLog, setIsSavingLog] = useState(false);
+
+  useEffect(() => {
+    selectedSpotIdRef.current = selectedSpot?.id ?? null;
+  }, [selectedSpot]);
+
+  useEffect(() => {
+    rankingPeriodRef.current = rankingPeriod;
+  }, [rankingPeriod]);
 
   // 匿名投票トークン初期化＆自分の押下履歴読み込み
   useEffect(() => {
@@ -701,9 +750,50 @@ export default function SuimyakuMapPage() {
         total_reactions: Number(item.total_reactions ?? 0),
       }));
       setSpots(normalized);
+      setLastSyncedAt(new Date().toISOString());
       setSelectedSpot((prev) =>
         prev ? normalized.find((item) => item.id === prev.id) || null : null
       );
+    }
+  }, []);
+
+  // 直近24時間 / 7日間の期間別集計取得
+  const fetchRecentReactions = useCallback(async (period: RankingPeriod) => {
+    if (period === 'all') return;
+    setIsLoadingRecentRanks(true);
+    try {
+      const hours = period === '24h' ? 24 : 168;
+      const { data, error } = await supabase.rpc('get_recent_reaction_counts', {
+        p_hours: hours,
+      });
+      if (!error && Array.isArray(data)) {
+        const nextMap: Record<string, ReactionCounts> = {};
+        data.forEach(
+          (row: {
+            spot_id: string;
+            visited_count: number;
+            want_to_go_count: number;
+            scenic_count: number;
+            tourism_count: number;
+            geology_interest_count: number;
+            pure_water_count: number;
+            total_reactions: number;
+          }) => {
+            nextMap[row.spot_id] = {
+              visited_count: Number(row.visited_count ?? 0),
+              want_to_go_count: Number(row.want_to_go_count ?? 0),
+              scenic_count: Number(row.scenic_count ?? 0),
+              tourism_count: Number(row.tourism_count ?? 0),
+              geology_interest_count: Number(row.geology_interest_count ?? 0),
+              pure_water_count: Number(row.pure_water_count ?? 0),
+              total_reactions: Number(row.total_reactions ?? 0),
+            };
+          }
+        );
+        setRecentReactionMap(nextMap);
+      }
+    } finally {
+      setIsLoadingRecentRanks(false);
     }
   }, []);
 
@@ -717,6 +807,105 @@ export default function SuimyakuMapPage() {
     if (data) setSpotLogs(data);
   }, []);
 
+  // 期間切り替え時に急上昇データを取得
+  useEffect(() => {
+    if (rankingPeriod !== 'all') {
+      fetchRecentReactions(rankingPeriod);
+    }
+  }, [rankingPeriod, fetchRecentReactions]);
+
+  // 番付パネルを開いた瞬間に最新データを同期＋20秒ごとのフォールバックポーリング
+  useEffect(() => {
+    if (!showRanking) return;
+    fetchSpots();
+    if (rankingPeriod !== 'all') {
+      fetchRecentReactions(rankingPeriod);
+    }
+    const intervalId = setInterval(() => {
+      fetchSpots();
+      if (rankingPeriodRef.current !== 'all') {
+        fetchRecentReactions(rankingPeriodRef.current);
+      }
+    }, 20000);
+    return () => clearInterval(intervalId);
+  }, [showRanking, rankingPeriod, fetchSpots, fetchRecentReactions]);
+
+  // Supabase Realtime で他ユーザーの投票・スポット更新・観測記録を即時購読
+  useEffect(() => {
+    const scheduleRealtimeSync = (changedSpotId?: string, label?: string) => {
+      if (changedSpotId) {
+        setHighlightedSpotIds((prev) => ({ ...prev, [changedSpotId]: true }));
+        setTimeout(() => {
+          setHighlightedSpotIds((prev) => {
+            const copy = { ...prev };
+            delete copy[changedSpotId];
+            return copy;
+          });
+        }, 2600);
+      }
+
+      if (label) {
+        setLiveFlashBanner(label);
+        setTimeout(() => {
+          setLiveFlashBanner((prev) => (prev === label ? null : prev));
+        }, 3000);
+      }
+
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = setTimeout(() => {
+        fetchSpots();
+        if (rankingPeriodRef.current !== 'all') {
+          fetchRecentReactions(rankingPeriodRef.current);
+        }
+        if (changedSpotId && selectedSpotIdRef.current === changedSpotId) {
+          fetchLogs(changedSpotId);
+        }
+      }, 250);
+    };
+
+    const channel = supabase
+      .channel('mizube-realtime-sync')
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'spot_reactions' },
+        (payload) => {
+          const rec = (payload.new || payload.old) as { spot_id?: string } | undefined;
+          scheduleRealtimeSync(
+            rec?.spot_id,
+            payload.eventType === 'INSERT' ? '新しい投票が入りました' : undefined
+          );
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'spring_spots' },
+        (payload) => {
+          const rec = (payload.new || payload.old) as { id?: string } | undefined;
+          scheduleRealtimeSync(rec?.id, '水辺データが更新されました');
+        }
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'discharge_logs' },
+        (payload) => {
+          const rec = (payload.new || payload.old) as { spot_id?: string } | undefined;
+          scheduleRealtimeSync(rec?.spot_id, '新しい観測記録が投稿されました');
+        }
+      )
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          setRealtimeStatus('live');
+        } else if (status === 'CLOSED' || status === 'CHANNEL_ERROR') {
+          setRealtimeStatus('offline');
+        }
+      });
+
+    return () => {
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+      supabase.removeChannel(channel);
+    };
+  }, [fetchSpots, fetchRecentReactions, fetchLogs]);
+
   // 誰でも1クリックで押せるリアクション＆評価トグル
   const handleToggleReaction = async (spot: SpringSpot, reactionType: ReactionKey) => {
     const token = voterToken || getOrCreateVoterToken();
@@ -729,7 +918,7 @@ export default function SuimyakuMapPage() {
     const nextActive = !wasActive;
     const delta = nextActive ? 1 : -1;
 
-    const fieldMap: Record<ReactionKey, keyof SpringSpot> = {
+    const fieldMap: Record<ReactionKey, keyof ReactionCounts> = {
       visited: 'visited_count',
       want_to_go: 'want_to_go_count',
       scenic: 'scenic_count',
@@ -756,6 +945,27 @@ export default function SuimyakuMapPage() {
 
     setSpots((prev) => prev.map(applyDelta));
     setSelectedSpot((prev) => (prev ? applyDelta(prev) : null));
+
+    // 期間別マップにも即時反映
+    setRecentReactionMap((prev) => {
+      const cur = prev[spot.id] || {
+        visited_count: 0,
+        want_to_go_count: 0,
+        scenic_count: 0,
+        tourism_count: 0,
+        geology_interest_count: 0,
+        pure_water_count: 0,
+        total_reactions: 0,
+      };
+      return {
+        ...prev,
+        [spot.id]: {
+          ...cur,
+          [targetField]: Math.max(0, cur[targetField] + delta),
+          total_reactions: Math.max(0, cur.total_reactions + delta),
+        },
+      };
+    });
 
     try {
       const { data, error } = await supabase.rpc('toggle_spot_reaction', {
@@ -1178,41 +1388,107 @@ export default function SuimyakuMapPage() {
 
   // カテゴリ＋名水百選フィルタ適用済みスポット一覧
   const meisuiCount = spots.filter((s) => getMeisuiEra(s.description) !== null).length;
-  const filteredSpots = spots.filter((s) => {
-    if (onlyMeisui && getMeisuiEra(s.description) === null) return false;
-    if (categoryFilter !== 'all' && normalizeCategoryKey(s.topography_type) !== categoryFilter) {
-      return false;
-    }
-    return true;
-  });
+  const filteredSpots = useMemo(
+    () =>
+      spots.filter((s) => {
+        if (onlyMeisui && getMeisuiEra(s.description) === null) return false;
+        if (categoryFilter !== 'all' && normalizeCategoryKey(s.topography_type) !== categoryFilter) {
+          return false;
+        }
+        return true;
+      }),
+    [spots, onlyMeisui, categoryFilter]
+  );
 
-  // 番付（ランキング）計算
-  const getRankingScore = (spot: SpringSpot, tab: RankingTab): number => {
-    switch (tab) {
-      case 'visited':
-        return spot.visited_count;
-      case 'want_to_go':
-        return spot.want_to_go_count;
-      case 'scenic':
-        return spot.scenic_count;
-      case 'tourism':
-        return spot.tourism_count;
-      case 'geology_interest':
-        return spot.geology_interest_count;
-      case 'pure_water':
-        return spot.pure_water_count;
-      default:
-        return spot.total_reactions;
-    }
-  };
+  // 期間別の集計値を取得するヘルパー
+  const getSpotReactionStats = useCallback(
+    (spot: SpringSpot): ReactionCounts => {
+      if (rankingPeriod === 'all') return spot;
+      return (
+        recentReactionMap[spot.id] || {
+          visited_count: 0,
+          want_to_go_count: 0,
+          scenic_count: 0,
+          tourism_count: 0,
+          geology_interest_count: 0,
+          pure_water_count: 0,
+          total_reactions: 0,
+        }
+      );
+    },
+    [rankingPeriod, recentReactionMap]
+  );
 
-  const rankedSpots = [...spots]
-    .sort((a, b) => {
-      const diff = getRankingScore(b, rankingTab) - getRankingScore(a, rankingTab);
-      if (diff !== 0) return diff;
-      return b.total_reactions - a.total_reactions;
-    })
-    .slice(0, 30);
+  const getRankingScore = useCallback(
+    (spot: SpringSpot, tab: RankingTab): number => {
+      const stats = getSpotReactionStats(spot);
+      switch (tab) {
+        case 'visited':
+          return stats.visited_count;
+        case 'want_to_go':
+          return stats.want_to_go_count;
+        case 'scenic':
+          return stats.scenic_count;
+        case 'tourism':
+          return stats.tourism_count;
+        case 'geology_interest':
+          return stats.geology_interest_count;
+        case 'pure_water':
+          return stats.pure_water_count;
+        default:
+          return stats.total_reactions;
+      }
+    },
+    [getSpotReactionStats]
+  );
+
+  // リアルタイム番付（ランキング）計算
+  const rankedSpots = useMemo(() => {
+    const baseList =
+      rankingPeriod === 'all'
+        ? spots
+        : spots.filter((s) => getRankingScore(s, rankingTab) > 0);
+
+    return [...baseList]
+      .sort((a, b) => {
+        const diff = getRankingScore(b, rankingTab) - getRankingScore(a, rankingTab);
+        if (diff !== 0) return diff;
+        const totalDiff =
+          getSpotReactionStats(b).total_reactions - getSpotReactionStats(a).total_reactions;
+        if (totalDiff !== 0) return totalDiff;
+        return (b.updated_at || '').localeCompare(a.updated_at || '');
+      })
+      .slice(0, 30);
+  }, [spots, rankingPeriod, rankingTab, getRankingScore, getSpotReactionStats]);
+
+  // 順位変動（↑ / ↓）の自動検出
+  useEffect(() => {
+    if (rankedSpots.length === 0) return;
+    const contextKey = `${rankingPeriod}:${rankingTab}`;
+    const prevRanks = prevRanksRef.current[contextKey];
+    const nextRanks: Record<string, number> = {};
+    rankedSpots.forEach((s, idx) => {
+      nextRanks[s.id] = idx + 1;
+    });
+
+    if (prevRanks) {
+      const deltas: Record<string, number> = {};
+      Object.entries(nextRanks).forEach(([spotId, currentRank]) => {
+        const oldRank = prevRanks[spotId];
+        if (oldRank !== undefined && oldRank !== currentRank) {
+          deltas[spotId] = oldRank - currentRank;
+        }
+      });
+      if (Object.keys(deltas).length > 0) {
+        setRankDeltas(deltas);
+        setTimeout(() => {
+          setRankDeltas({});
+        }, 4500);
+      }
+    }
+
+    prevRanksRef.current[contextKey] = nextRanks;
+  }, [rankedSpots, rankingPeriod, rankingTab]);
 
   // カスタムSVG＋名水百選特別マーカーの描画更新
   useEffect(() => {
@@ -1783,7 +2059,7 @@ export default function SuimyakuMapPage() {
             </div>
           </div>
 
-          {/* 水辺番付（ランキング）ボタン */}
+          {/* 水辺番付（リアルタイムランキング）ボタン */}
           <button
             type="button"
             onClick={() => {
@@ -1799,7 +2075,13 @@ export default function SuimyakuMapPage() {
             }`}
           >
             <Trophy className="h-4 w-4" />
-            番付
+            <span>番付</span>
+            {realtimeStatus === 'live' && (
+              <span
+                className="h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-emerald-500/30"
+                title="リアルタイム同期中"
+              />
+            )}
           </button>
 
           {/* 現在地GPSからワンタップ水辺登録 */}
@@ -1946,7 +2228,7 @@ export default function SuimyakuMapPage() {
               <span>{getUserDisplayName(currentUser)}</span>
               {isAdmin && (
                 <span className="rounded bg-[#c53d43] px-1.5 py-0.2 text-[9px] font-bold text-white">
-                  管理人
+                  管理
                 </span>
               )}
               <button
@@ -2041,26 +2323,88 @@ export default function SuimyakuMapPage() {
         )}
       </div>
 
-      {/* 水辺番付（ランキング）パネル */}
+      {/* 全国水辺番付（リアルタイムランキング）パネル */}
       {showRanking && (
-        <div className="absolute top-28 left-3 z-20 max-h-[75vh] w-[94%] max-w-md overflow-y-auto rounded-2xl border border-[#d4cab8] bg-[#faf7f0] p-4 shadow-2xl">
-          <div className="mb-3 flex items-center justify-between border-b border-[#e2d9c8] pb-2">
+        <div className="absolute top-28 left-3 z-20 max-h-[76vh] w-[94%] max-w-md overflow-y-auto rounded-2xl border border-[#d4cab8] bg-[#faf7f0] p-4 shadow-2xl">
+          <div className="mb-2.5 flex items-start justify-between border-b border-[#e2d9c8] pb-2">
             <div className="flex items-center gap-2">
-              <Trophy className="h-5 w-5 text-[#9a6b26]" />
+              <Trophy className="h-5 w-5 shrink-0 text-[#9a6b26]" />
               <div>
-                <h2 className="font-[family-name:var(--font-shippori)] text-base font-extrabold text-[#0f233c]">
-                  全国水辺番付
-                </h2>
-                <p className="text-[11px] text-[#6b6254]">
-                  みんなの1クリック投票で決まる人気・魅力ランキング
+                <div className="flex items-center gap-2">
+                  <h2 className="font-[family-name:var(--font-shippori)] text-base font-extrabold text-[#0f233c]">
+                    全国水辺番付
+                  </h2>
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold ${
+                      realtimeStatus === 'live'
+                        ? 'border-emerald-300 bg-emerald-50 text-emerald-800'
+                        : 'border-[#d4cab8] bg-[#f4efe4] text-[#6b6254]'
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        realtimeStatus === 'live'
+                          ? 'animate-ping bg-emerald-500'
+                          : 'bg-amber-500'
+                      }`}
+                    />
+                    {realtimeStatus === 'live' ? 'LIVE' : '同期中'}
+                  </span>
+                </div>
+                <p className="text-[10px] text-[#6b6254]">
+                  投票が入ると順位が即時更新（最終同期 {formatClockTime(lastSyncedAt)}）
                 </p>
               </div>
             </div>
-            <button type="button" onClick={() => setShowRanking(false)}>
-              <X className="h-5 w-5 text-[#7a6f5d]" />
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  fetchSpots();
+                  if (rankingPeriod !== 'all') fetchRecentReactions(rankingPeriod);
+                }}
+                title="今すぐ最新に更新"
+                className="rounded-lg p-1.5 text-[#6b6254] hover:bg-[#ede7da] hover:text-[#0f233c]"
+              >
+                <RefreshCw className="h-4 w-4" />
+              </button>
+              <button type="button" onClick={() => setShowRanking(false)} className="p-1">
+                <X className="h-5 w-5 text-[#7a6f5d]" />
+              </button>
+            </div>
           </div>
 
+          {/* リアルタイム新着通知バナー */}
+          {liveFlashBanner && (
+            <div className="mb-2.5 flex items-center gap-1.5 rounded-xl border border-[#e6c47a] bg-[#fef9ec] px-3 py-1.5 text-[11px] font-bold text-[#7c5310] shadow-2xs">
+              <Flame className="h-3.5 w-3.5 shrink-0 text-[#c53d43]" />
+              <span>{liveFlashBanner}</span>
+            </div>
+          )}
+
+          {/* 集計期間切り替え（全期間 / 今週 / 急上昇24h） */}
+          <div className="mb-2.5 flex rounded-xl border border-[#d4cab8] bg-[#efe9dc] p-1 text-[11px] font-bold">
+            {RANKING_PERIODS.map((p) => {
+              const active = rankingPeriod === p.key;
+              return (
+                <button
+                  key={p.key}
+                  type="button"
+                  onClick={() => setRankingPeriod(p.key)}
+                  className={`flex flex-1 items-center justify-center gap-1 rounded-lg py-1.5 transition ${
+                    active
+                      ? 'bg-[#9a6b26] text-white shadow-2xs'
+                      : 'text-[#5c5346] hover:text-[#0f233c]'
+                  }`}
+                >
+                  {p.key === '24h' && <Flame className="h-3 w-3" />}
+                  {p.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* 部門タブ */}
           <div className="mb-3 flex flex-wrap gap-1.5">
             {RANKING_TABS.map((tab) => {
               const active = rankingTab === tab.key;
@@ -2081,69 +2425,110 @@ export default function SuimyakuMapPage() {
             })}
           </div>
 
-          <div className="space-y-2">
-            {rankedSpots.map((spot, idx) => {
-              const rank = idx + 1;
-              const score = getRankingScore(spot, rankingTab);
-              const cat = getCategoryMeta(spot.topography_type);
-              const meisui = getMeisuiEra(spot.description);
+          {/* ランキング一覧 */}
+          {isLoadingRecentRanks && rankingPeriod !== 'all' ? (
+            <div className="flex items-center justify-center gap-2 py-8 text-xs text-[#6b6254]">
+              <Loader2 className="h-4 w-4 animate-spin text-[#9a6b26]" />
+              急上昇ランキングを集計中...
+            </div>
+          ) : rankedSpots.length === 0 ? (
+            <div className="rounded-xl border border-[#dfd6c5] bg-[#fdfbf7] p-5 text-center text-xs text-[#6b6254]">
+              <p>この期間内の投票はまだありません。</p>
+              <button
+                type="button"
+                onClick={() => setRankingPeriod('all')}
+                className="mt-2 rounded-lg bg-[#0f233c] px-3 py-1.5 text-[11px] font-bold text-white"
+              >
+                全期間の番付を見る
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {rankedSpots.map((spot, idx) => {
+                const rank = idx + 1;
+                const score = getRankingScore(spot, rankingTab);
+                const stats = getSpotReactionStats(spot);
+                const cat = getCategoryMeta(spot.topography_type);
+                const meisui = getMeisuiEra(spot.description);
+                const delta = rankDeltas[spot.id] || 0;
+                const isFlashing = Boolean(highlightedSpotIds[spot.id]);
 
-              const rankBadgeClass =
-                rank === 1
-                  ? 'border-[#b8860b] bg-[#fef3c7] text-[#92400e]'
-                  : rank === 2
-                    ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#334155]'
-                    : rank === 3
-                      ? 'border-[#b45309] bg-[#ffedd5] text-[#7c2d12]'
-                      : 'border-[#d4cab8] bg-[#f4efe4] text-[#5c5346]';
+                const rankBadgeClass =
+                  rank === 1
+                    ? 'border-[#b8860b] bg-[#fef3c7] text-[#92400e]'
+                    : rank === 2
+                      ? 'border-[#94a3b8] bg-[#f1f5f9] text-[#334155]'
+                      : rank === 3
+                        ? 'border-[#b45309] bg-[#ffedd5] text-[#7c2d12]'
+                        : 'border-[#d4cab8] bg-[#f4efe4] text-[#5c5346]';
 
-              return (
-                <button
-                  key={spot.id}
-                  type="button"
-                  onClick={() => handleSelectSpotAndFly(spot)}
-                  className="flex w-full items-center justify-between gap-2.5 rounded-xl border border-[#dfd6c5] bg-[#fdfbf7] p-2.5 text-left transition hover:border-[#0f233c] hover:bg-white"
-                >
-                  <div className="flex min-w-0 items-center gap-2.5">
-                    <span
-                      className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border font-[family-name:var(--font-shippori)] text-xs font-extrabold ${rankBadgeClass}`}
-                    >
-                      {rank}
-                    </span>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1">
+                return (
+                  <button
+                    key={spot.id}
+                    type="button"
+                    onClick={() => handleSelectSpotAndFly(spot)}
+                    className={`flex w-full items-center justify-between gap-2.5 rounded-xl border p-2.5 text-left transition duration-300 ${
+                      isFlashing
+                        ? 'border-[#d97706] bg-[#fef3c7]/90 shadow-md'
+                        : 'border-[#dfd6c5] bg-[#fdfbf7] hover:border-[#0f233c] hover:bg-white'
+                    }`}
+                  >
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <div className="flex flex-col items-center">
                         <span
-                          className={`rounded border px-1.5 py-0.2 text-[10px] font-bold ${cat.badgeClass}`}
+                          className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border font-[family-name:var(--font-shippori)] text-xs font-extrabold ${rankBadgeClass}`}
                         >
-                          {cat.shortLabel}
+                          {rank}
                         </span>
-                        {meisui && (
-                          <span className="rounded border border-[#d9c398] bg-[#fef9ec] px-1.5 py-0.2 text-[10px] font-bold text-[#7c5310]">
-                            百選
+                        {delta > 0 && (
+                          <span className="mt-0.5 inline-flex items-center font-mono text-[9px] font-extrabold text-emerald-700">
+                            <ArrowUp className="h-2.5 w-2.5" />
+                            {delta}
                           </span>
                         )}
-                        <span className="truncate font-[family-name:var(--font-shippori)] text-sm font-bold text-[#0f233c]">
-                          {spot.name}
-                        </span>
+                        {delta < 0 && (
+                          <span className="mt-0.5 inline-flex items-center font-mono text-[9px] font-bold text-[#c53d43]">
+                            <ArrowDown className="h-2.5 w-2.5" />
+                            {Math.abs(delta)}
+                          </span>
+                        )}
                       </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10px] text-[#6b6254]">
-                        <span>行った {spot.visited_count}</span>
-                        <span>気になる {spot.want_to_go_count}</span>
-                        {spot.elevation_m !== null && <span>標高 {spot.elevation_m}m</span>}
-                      </div>
-                    </div>
-                  </div>
 
-                  <div className="shrink-0 text-right">
-                    <div className="font-mono text-sm font-extrabold text-[#0f233c]">
-                      {score}
-                      <span className="ml-0.5 text-[10px] font-normal text-[#6b6254]">票</span>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span
+                            className={`rounded border px-1.5 py-0.2 text-[10px] font-bold ${cat.badgeClass}`}
+                          >
+                            {cat.shortLabel}
+                          </span>
+                          {meisui && (
+                            <span className="rounded border border-[#d9c398] bg-[#fef9ec] px-1.5 py-0.2 text-[10px] font-bold text-[#7c5310]">
+                              百選
+                            </span>
+                          )}
+                          <span className="truncate font-[family-name:var(--font-shippori)] text-sm font-bold text-[#0f233c]">
+                            {spot.name}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[10px] text-[#6b6254]">
+                          <span>行った {stats.visited_count}</span>
+                          <span>気になる {stats.want_to_go_count}</span>
+                          {spot.elevation_m !== null && <span>標高 {spot.elevation_m}m</span>}
+                        </div>
+                      </div>
                     </div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+
+                    <div className="shrink-0 text-right">
+                      <div className="font-mono text-sm font-extrabold text-[#0f233c]">
+                        {score}
+                        <span className="ml-0.5 text-[10px] font-normal text-[#6b6254]">票</span>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
       )}
 
@@ -2638,7 +3023,7 @@ export default function SuimyakuMapPage() {
                 <span className="font-[family-name:var(--font-shippori)] text-xs font-extrabold text-[#0f233c]">
                   1クリックで足跡・評価を残す
                 </span>
-                <span className="text-[10px] text-[#7a6f5d]">ログイン不要・タップで即反映</span>
+                <span className="text-[10px] text-[#7a6f5d]">ログイン不要・番付へ即時反映</span>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
@@ -2754,7 +3139,6 @@ export default function SuimyakuMapPage() {
                 )}
               </div>
 
-              {/* 位置調整ガイド＆操作バー */}
               <div className="rounded-xl border border-[#e5a9ac] bg-[#fdf2f2] p-2.5 text-[11px] text-[#7f1d1d]">
                 <p className="font-bold">
                   地図上の赤いピンをドラッグするか、地図上をタップすると位置を移動できます。
@@ -2791,7 +3175,6 @@ export default function SuimyakuMapPage() {
                 </div>
               </div>
 
-              {/* Googleマップで検索 ＆ 座標1行ペースト欄 */}
               <div className="space-y-2 rounded-xl border border-[#b7cde0] bg-[#e8f1f8]/80 p-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[11px] font-bold text-[#16325c]">
@@ -2832,7 +3215,6 @@ export default function SuimyakuMapPage() {
                 />
               </div>
 
-              {/* 緯度・経度の数値微調整 */}
               <div className="grid grid-cols-2 gap-2">
                 <div>
                   <label className="mb-0.5 block text-[10px] font-bold text-[#5c5346]">
@@ -2862,7 +3244,6 @@ export default function SuimyakuMapPage() {
                 </div>
               </div>
 
-              {/* 移動先地点の標高・地質プレビュー */}
               <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#dfd6c5] bg-[#f4efe4] px-3 py-2 text-[11px] text-[#3b352c]">
                 {isLoadingEditMeta ? (
                   <span className="flex items-center gap-1.5 text-[#6b6254]">
@@ -2962,7 +3343,6 @@ export default function SuimyakuMapPage() {
                 </button>
               </div>
 
-              {/* スポット削除セクション */}
               <div className="border-t border-[#e2d9c8] pt-3">
                 <button
                   type="button"
