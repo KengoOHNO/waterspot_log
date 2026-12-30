@@ -20,9 +20,9 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "みをづくし — SUIMYAKU | 日本全国・水と地形のフィールドマップ",
+  title: "澪標 — MIOTUKUSHI | 日本全国・水と地形のフィールドマップ",
   description:
-    "名水百選200選をはじめ、日本全国の湧水・沢・滝・川辺・用水路を陰影起伏図と地質図とともに記録する和モダン水辺マップ",
+    "名水百選をはじめ、日本全国の湧水・沢・滝・川辺・用水路を記録する水辺マップ",
 };
 
 export default function RootLayout({
