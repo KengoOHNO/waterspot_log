@@ -1,0 +1,2013 @@
+﻿'use client';
+
+import React, { useEffect, useRef, useState, useCallback } from 'react';
+import * as maplibregl from 'maplibre-gl';
+import 'maplibre-gl/dist/maplibre-gl.css';
+import type { User } from '@supabase/supabase-js';
+import { supabase } from '@/lib/supabase';
+import DischargeChart from '@/components/DischargeChart';
+import {
+  Droplets,
+  Plus,
+  Timer,
+  Layers,
+  X,
+  Map as MapIcon,
+  Satellite,
+  TrainFront,
+  Loader2,
+  Mountain,
+  CalendarClock,
+  Gauge,
+  User as UserIcon,
+  LogOut,
+  History,
+  Pencil,
+  Check,
+  ChevronDown,
+  ChevronUp,
+  SlidersHorizontal,
+  LocateFixed,
+  Navigation,
+} from 'lucide-react';
+
+type SpringSpot = {
+  id: string;
+  name: string;
+  topography_type: string;
+  description: string | null;
+  lat: number;
+  lng: number;
+  elevation_m: number | null;
+  geology_symbol: string | null;
+  geology_age: string | null;
+  geology_group: string | null;
+  geology_lithology: string | null;
+  geology_color: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  created_by: string | null;
+  created_by_name: string | null;
+  updated_by_name: string | null;
+  latest_flow_status: string | null;
+  latest_discharge_l_min: number | null;
+  latest_observed_at: string | null;
+};
+
+type DischargeLog = {
+  id: string;
+  measurement_level: number;
+  flow_status: string;
+  bottle_volume_ml: number | null;
+  fill_seconds: number | null;
+  discharge_l_min: number | null;
+  meter_reading_m3: number | null;
+  water_temp_c: number | null;
+  ec_us_cm: number | null;
+  ph: number | null;
+  comment: string | null;
+  observed_at: string;
+  author_name: string | null;
+};
+
+type GeologyInfo = {
+  symbol: string | null;
+  formationAge_ja: string | null;
+  group_ja: string | null;
+  lithology_ja: string | null;
+  color: string | null;
+};
+
+type ElevationInfo = {
+  elevation_m: number | null;
+  elevation_hsrc: string | null;
+};
+
+type UserGpsLocation = {
+  lat: number;
+  lng: number;
+  accuracy: number | null;
+};
+
+const WATER_CATEGORIES: Record<
+  string,
+  { label: string; shortLabel: string; badgeClass: string; defaultPinColor: string }
+> = {
+  spring: {
+    label: '湧水・自噴水',
+    shortLabel: '湧水',
+    badgeClass: 'bg-blue-50 text-blue-700 border-blue-200',
+    defaultPinColor: '#2563eb',
+  },
+  stream_waterfall: {
+    label: '沢・滝',
+    shortLabel: '沢・滝',
+    badgeClass: 'bg-cyan-50 text-cyan-800 border-cyan-200',
+    defaultPinColor: '#0891b2',
+  },
+  riverside: {
+    label: '川辺・親水空間',
+    shortLabel: '川辺',
+    badgeClass: 'bg-teal-50 text-teal-800 border-teal-200',
+    defaultPinColor: '#0d9488',
+  },
+  canal: {
+    label: '水路・用水路',
+    shortLabel: '水路',
+    badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+    defaultPinColor: '#4f46e5',
+  },
+  water_station: {
+    label: '登山・街の水場',
+    shortLabel: '水場',
+    badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+    defaultPinColor: '#059669',
+  },
+  other: {
+    label: 'その他の水辺',
+    shortLabel: 'その他',
+    badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
+    defaultPinColor: '#475569',
+  },
+};
+
+const LEGACY_CATEGORY_MAP: Record<string, string> = {
+  cliff: 'spring',
+  yatsu: 'spring',
+  mountain: 'water_station',
+  fan: 'spring',
+};
+
+const LEGACY_CATEGORY_LABELS: Record<string, string> = {
+  cliff: '湧水・自噴水（崖線）',
+  yatsu: '湧水・自噴水（谷津）',
+  mountain: '登山・街の水場',
+  fan: '湧水・自噴水（扇状地）',
+};
+
+function normalizeCategoryKey(raw: string | null | undefined): string {
+  if (!raw) return 'spring';
+  if (WATER_CATEGORIES[raw]) return raw;
+  return LEGACY_CATEGORY_MAP[raw] || 'other';
+}
+
+function getCategoryMeta(raw: string | null | undefined) {
+  const key = normalizeCategoryKey(raw);
+  const base = WATER_CATEGORIES[key] || WATER_CATEGORIES.other;
+  const label = (raw && LEGACY_CATEGORY_LABELS[raw]) || base.label;
+  return { key, ...base, label };
+}
+
+const STATUS_META: Record<string, { label: string; color: string }> = {
+  abundant: { label: '豊富・勢いあり', color: '#2563eb' },
+  steady: { label: '心地よい流れ', color: '#06b6d4' },
+  trickle: { label: 'ちょろちょろ', color: '#eab308' },
+  dry: { label: '渇水・わずか', color: '#ef4444' },
+};
+
+const VECTOR_OVERLAY_IDS = [
+  'gsi-road-casing',
+  'gsi-road',
+  'gsi-rail-base',
+  'gsi-rail-dash',
+  'gsi-anno',
+];
+
+function getNowLocalInput(): string {
+  const now = new Date();
+  const offsetMs = now.getTimezoneOffset() * 60000;
+  return new Date(now.getTime() - offsetMs).toISOString().slice(0, 16);
+}
+
+function formatRelativeTime(isoString: string | null): string {
+  if (!isoString) return '不明';
+  const target = new Date(isoString).getTime();
+  if (Number.isNaN(target)) return '不明';
+  const diffSec = Math.floor((Date.now() - target) / 1000);
+  if (diffSec < 60) return 'たった今';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}分前`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour}時間前`;
+  const diffDay = Math.floor(diffHour / 24);
+  if (diffDay < 30) return `${diffDay}日前`;
+  return new Date(isoString).toLocaleDateString('ja-JP');
+}
+
+function formatDateTime(isoString: string | null): string {
+  if (!isoString) return '-';
+  const d = new Date(isoString);
+  if (Number.isNaN(d.getTime())) return '-';
+  return d.toLocaleString('ja-JP', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+  });
+}
+
+function isRecentlyUpdated(isoString: string | null): boolean {
+  if (!isoString) return false;
+  const target = new Date(isoString).getTime();
+  return Date.now() - target < 24 * 60 * 60 * 1000;
+}
+
+function getUserDisplayName(user: User | null): string {
+  if (!user) return '';
+  const metaName = user.user_metadata?.display_name;
+  if (typeof metaName === 'string' && metaName.trim()) return metaName.trim();
+  if (user.email) return user.email.split('@')[0];
+  return 'ユーザー';
+}
+
+export default function WaterSpotMapPage() {
+  const mapContainer = useRef<HTMLDivElement | null>(null);
+  const mapRef = useRef<maplibregl.Map | null>(null);
+  const geolocateControlRef = useRef<maplibregl.GeolocateControl | null>(null);
+  const markersRef = useRef<maplibregl.Marker[]>([]);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+
+  // 認証ステート
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
+  const [authEmail, setAuthEmail] = useState('');
+  const [authPassword, setAuthPassword] = useState('');
+  const [authDisplayName, setAuthDisplayName] = useState('');
+  const [authNotice, setAuthNotice] = useState<string | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [isAuthLoading, setIsAuthLoading] = useState(false);
+
+  // GPS現在地ステート
+  const [userLocation, setUserLocation] = useState<UserGpsLocation | null>(null);
+  const [isLocatingGps, setIsLocatingGps] = useState(false);
+  const [gpsError, setGpsError] = useState<string | null>(null);
+
+  // スポット・履歴・フィルタステート
+  const [spots, setSpots] = useState<SpringSpot[]>([]);
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [selectedSpot, setSelectedSpot] = useState<SpringSpot | null>(null);
+  const [spotLogs, setSpotLogs] = useState<DischargeLog[]>([]);
+  const [showRecentUpdates, setShowRecentUpdates] = useState(false);
+
+  // スポット情報編集用ステート
+  const [isEditingSpot, setIsEditingSpot] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editCategory, setEditCategory] = useState('spring');
+  const [editDesc, setEditDesc] = useState('');
+  const [isUpdatingSpot, setIsUpdatingSpot] = useState(false);
+
+  // ベース地図・レイヤー表示ステート
+  const [baseMap, setBaseMap] = useState<'pale' | 'photo'>('pale');
+  const [showHillshade, setShowHillshade] = useState(true);
+  const [showVectorOverlay, setShowVectorOverlay] = useState(true);
+  const [geologyOpacity, setGeologyOpacity] = useState(0.5);
+
+  // 新規スポット登録・地質＆標高自動取得用ステート
+  const [isAddingSpot, setIsAddingSpot] = useState(false);
+  const [newCoords, setNewCoords] = useState<{ lat: number; lng: number } | null>(null);
+  const [coordSource, setCoordSource] = useState<'map' | 'gps'>('map');
+  const [geologyInfo, setGeologyInfo] = useState<GeologyInfo | null>(null);
+  const [elevationInfo, setElevationInfo] = useState<ElevationInfo | null>(null);
+  const [isLoadingMeta, setIsLoadingMeta] = useState(false);
+  const [isSavingSpot, setIsSavingSpot] = useState(false);
+  const [spotError, setSpotError] = useState<string | null>(null);
+  const [newName, setNewName] = useState('');
+  const [newCategory, setNewCategory] = useState('spring');
+  const [newDesc, setNewDesc] = useState('');
+
+  // クイック記録 ＆ 折りたたみ詳細計測ステート
+  const [showLogForm, setShowLogForm] = useState(false);
+  const [showAdvancedMetrics, setShowAdvancedMetrics] = useState(false);
+  const [observedAtInput, setObservedAtInput] = useState('');
+  const [flowStatus, setFlowStatus] = useState('steady');
+  const [detailFlowMode, setDetailFlowMode] = useState<'none' | 'bottle' | 'direct'>('none');
+  const [bottleMl, setBottleMl] = useState(500);
+  const [timerRunning, setTimerRunning] = useState(false);
+  const [elapsedSec, setElapsedSec] = useState(0);
+  const [directDischargeLMin, setDirectDischargeLMin] = useState('');
+  const [meterReadingM3, setMeterReadingM3] = useState('');
+  const [waterTemp, setWaterTemp] = useState('');
+  const [ecUsCm, setEcUsCm] = useState('');
+  const [phVal, setPhVal] = useState('');
+  const [comment, setComment] = useState('');
+  const [logError, setLogError] = useState<string | null>(null);
+  const [isSavingLog, setIsSavingLog] = useState(false);
+
+  // 認証状態の監視
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => {
+      setCurrentUser(data.session?.user ?? null);
+    });
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      setCurrentUser(session?.user ?? null);
+    });
+
+    return () => {
+      subscription.unsubscribe();
+    };
+  }, []);
+
+  // スポット一覧取得
+  const fetchSpots = useCallback(async () => {
+    const { data, error } = await supabase.rpc('get_all_springs');
+    if (!error && data) {
+      setSpots(data);
+      setSelectedSpot((prev) =>
+        prev ? data.find((item: SpringSpot) => item.id === prev.id) || prev : null
+      );
+    }
+  }, []);
+
+  // 選択スポットの履歴取得
+  const fetchLogs = useCallback(async (spotId: string) => {
+    const { data } = await supabase
+      .from('discharge_logs')
+      .select('*')
+      .eq('spot_id', spotId)
+      .order('observed_at', { ascending: false });
+    if (data) setSpotLogs(data);
+  }, []);
+
+  // 指定座標の地質凡例と標高を並列取得
+  const fetchSpotMetadata = useCallback(async (lat: number, lng: number) => {
+    setIsLoadingMeta(true);
+    setGeologyInfo(null);
+    setElevationInfo(null);
+    setSpotError(null);
+
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+
+    try {
+      const res = await fetch(`/api/geology?lat=${lat}&lng=${lng}`, {
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error('Failed to load spot metadata');
+      const data = await res.json();
+
+      const g = data.geology;
+      if (g) {
+        const hasRgb =
+          typeof g.r === 'number' && typeof g.g === 'number' && typeof g.b === 'number';
+        const color = hasRgb ? `rgb(${g.r}, ${g.g}, ${g.b})` : null;
+        setGeologyInfo({
+          symbol: g.symbol || null,
+          formationAge_ja: g.formationAge_ja || null,
+          group_ja: g.group_ja || null,
+          lithology_ja: g.lithology_ja || null,
+          color,
+        });
+      }
+
+      setElevationInfo({
+        elevation_m: typeof data.elevation_m === 'number' ? data.elevation_m : null,
+        elevation_hsrc: data.elevation_hsrc || null,
+      });
+    } catch {
+      setGeologyInfo(null);
+      setElevationInfo(null);
+    } finally {
+      clearTimeout(timeoutId);
+      setIsLoadingMeta(false);
+    }
+  }, []);
+
+  // 地図の初期化（GeolocateControl によるGPS追従を含む）
+  useEffect(() => {
+    if (!mapContainer.current || mapRef.current) return;
+
+    maplibregl.setWorkerUrl('/maplibre-gl-worker.mjs');
+
+    const map = new maplibregl.Map({
+      container: mapContainer.current,
+      center: [139.4735, 35.6946],
+      zoom: 13,
+      style: {
+        version: 8,
+        glyphs: 'https://gsi-cyberjapan.github.io/optimal_bvmap/glyphs/{fontstack}/{range}.pbf',
+        sources: {
+          gsi_pale: {
+            type: 'raster',
+            tiles: ['https://cyberjapandata.gsi.go.jp/xyz/pale/{z}/{x}/{y}.png'],
+            tileSize: 256,
+            attribution: '地理院タイル',
+          },
+          gsi_photo: {
+            type: 'raster',
+            tiles: ['https://cyberjapandata.gsi.go.jp/xyz/seamlessphoto/{z}/{x}/{y}.jpg'],
+            tileSize: 256,
+            maxzoom: 18,
+            attribution: '地理院タイル（全国最新写真）',
+          },
+          gsj_geology: {
+            type: 'raster',
+            tiles: ['https://gbank.gsj.jp/seamless/v2/api/1.3.1/tiles/{z}/{y}/{x}.png'],
+            tileSize: 256,
+            maxzoom: 13,
+            attribution: '産総研地質調査総合センター（シームレス地質図V2）',
+          },
+          gsi_hillshade: {
+            type: 'raster',
+            tiles: ['https://cyberjapandata.gsi.go.jp/xyz/hillshademap/{z}/{x}/{y}.png'],
+            tileSize: 256,
+            attribution: '地理院タイル（陰影起伏図）',
+          },
+          gsi_vector: {
+            type: 'vector',
+            tiles: ['https://cyberjapandata.gsi.go.jp/xyz/optimal_bvmap-v1/{z}/{x}/{y}.pbf'],
+            minzoom: 4,
+            maxzoom: 16,
+            attribution: '国土地理院最適化ベクトルタイル',
+          },
+        },
+        layers: [
+          {
+            id: 'gsi-pale',
+            type: 'raster',
+            source: 'gsi_pale',
+            layout: { visibility: 'visible' },
+          },
+          {
+            id: 'gsi-photo',
+            type: 'raster',
+            source: 'gsi_photo',
+            layout: { visibility: 'none' },
+          },
+          {
+            id: 'gsj-geology',
+            type: 'raster',
+            source: 'gsj_geology',
+            paint: { 'raster-opacity': 0.5 },
+          },
+          {
+            id: 'gsi-hillshade',
+            type: 'raster',
+            source: 'gsi_hillshade',
+            paint: { 'raster-opacity': 0.35 },
+          },
+          {
+            id: 'gsi-road-casing',
+            type: 'line',
+            source: 'gsi_vector',
+            'source-layer': 'RdCL',
+            layout: { 'line-join': 'round', 'line-cap': 'round' },
+            paint: {
+              'line-color': 'rgba(30, 41, 59, 0.55)',
+              'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.5, 14, 3.5, 17, 7],
+            },
+          },
+          {
+            id: 'gsi-road',
+            type: 'line',
+            source: 'gsi_vector',
+            'source-layer': 'RdCL',
+            layout: { 'line-join': 'round', 'line-cap': 'round' },
+            paint: {
+              'line-color': '#ffffff',
+              'line-width': ['interpolate', ['linear'], ['zoom'], 10, 0.8, 14, 2.0, 17, 4.5],
+              'line-opacity': 0.9,
+            },
+          },
+          {
+            id: 'gsi-rail-base',
+            type: 'line',
+            source: 'gsi_vector',
+            'source-layer': 'RailCL',
+            paint: {
+              'line-color': '#ffffff',
+              'line-width': ['interpolate', ['linear'], ['zoom'], 10, 2.0, 15, 4.0],
+            },
+          },
+          {
+            id: 'gsi-rail-dash',
+            type: 'line',
+            source: 'gsi_vector',
+            'source-layer': 'RailCL',
+            paint: {
+              'line-color': '#1e293b',
+              'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.4, 15, 2.6],
+              'line-dasharray': [3, 3],
+            },
+          },
+          {
+            id: 'gsi-anno',
+            type: 'symbol',
+            source: 'gsi_vector',
+            'source-layer': 'Anno',
+            minzoom: 11,
+            layout: {
+              'text-field': ['get', 'vt_text'],
+              'text-font': ['NotoSansJP-Regular'],
+              'text-size': ['interpolate', ['linear'], ['zoom'], 11, 10, 14, 13, 17, 15],
+              'text-anchor': 'center',
+              'text-max-width': 8,
+              'text-padding': 4,
+            },
+            paint: {
+              'text-color': '#0f172a',
+              'text-halo-color': 'rgba(255, 255, 255, 0.92)',
+              'text-halo-width': 2.2,
+              'text-halo-blur': 0.5,
+            },
+          },
+        ],
+      },
+    });
+
+    map.addControl(new maplibregl.NavigationControl(), 'top-right');
+
+    // 現在地GPSトラッキング＆進行方向コントロールを追加
+    const geolocate = new maplibregl.GeolocateControl({
+      positionOptions: {
+        enableHighAccuracy: true,
+        timeout: 10000,
+      },
+      trackUserLocation: true,
+      showAccuracyCircle: true,
+    });
+
+    geolocate.on('geolocate', (pos) => {
+      setUserLocation({
+        lat: Number(pos.coords.latitude.toFixed(6)),
+        lng: Number(pos.coords.longitude.toFixed(6)),
+        accuracy:
+          typeof pos.coords.accuracy === 'number' ? Math.round(pos.coords.accuracy) : null,
+      });
+      setGpsError(null);
+    });
+
+    geolocate.on('error', () => {
+      setGpsError('現在地を取得できませんでした。端末の位置情報とHTTPS接続を確認してください。');
+    });
+
+    map.addControl(geolocate, 'top-right');
+    geolocateControlRef.current = geolocate;
+
+    mapRef.current = map;
+    fetchSpots();
+
+    return () => {
+      map.remove();
+      mapRef.current = null;
+      geolocateControlRef.current = null;
+    };
+  }, [fetchSpots]);
+
+  // ベース地図切替
+  const switchBaseMap = (mode: 'pale' | 'photo') => {
+    setBaseMap(mode);
+    const map = mapRef.current;
+    if (!map) return;
+    if (map.getLayer('gsi-pale')) {
+      map.setLayoutProperty('gsi-pale', 'visibility', mode === 'pale' ? 'visible' : 'none');
+    }
+    if (map.getLayer('gsi-photo')) {
+      map.setLayoutProperty('gsi-photo', 'visibility', mode === 'photo' ? 'visible' : 'none');
+    }
+  };
+
+  // 地質図の透過度スライダー変更
+  const handleGeologyOpacityChange = (value: number) => {
+    setGeologyOpacity(value);
+    const map = mapRef.current;
+    if (!map || !map.getLayer('gsj-geology')) return;
+    map.setPaintProperty('gsj-geology', 'raster-opacity', value);
+    map.setLayoutProperty('gsj-geology', 'visibility', value === 0 ? 'none' : 'visible');
+  };
+
+  // 陰影起伏図レイヤー切替
+  const toggleHillshade = () => {
+    const map = mapRef.current;
+    if (!map || !map.getLayer('gsi-hillshade')) return;
+    const next = !showHillshade;
+    map.setLayoutProperty('gsi-hillshade', 'visibility', next ? 'visible' : 'none');
+    setShowHillshade(next);
+  };
+
+  // 道路・鉄道・地名レイヤー切替
+  const toggleVectorOverlay = () => {
+    const map = mapRef.current;
+    if (!map) return;
+    const next = !showVectorOverlay;
+    VECTOR_OVERLAY_IDS.forEach((id) => {
+      if (map.getLayer(id)) {
+        map.setLayoutProperty(id, 'visibility', next ? 'visible' : 'none');
+      }
+    });
+    setShowVectorOverlay(next);
+  };
+
+  // 地図クリックイベント
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    const handleClick = (e: maplibregl.MapMouseEvent) => {
+      if (!isAddingSpot) return;
+      const lat = Number(e.lngLat.lat.toFixed(6));
+      const lng = Number(e.lngLat.lng.toFixed(6));
+      setCoordSource('map');
+      setNewCoords({ lat, lng });
+      fetchSpotMetadata(lat, lng);
+      setTimeout(() => nameInputRef.current?.focus(), 50);
+    };
+
+    map.on('click', handleClick);
+    map.getCanvas().style.cursor = isAddingSpot ? 'crosshair' : '';
+
+    return () => {
+      map.off('click', handleClick);
+    };
+  }, [isAddingSpot, fetchSpotMetadata]);
+
+  // カテゴリフィルタ適用済みスポット一覧
+  const filteredSpots =
+    categoryFilter === 'all'
+      ? spots
+      : spots.filter((s) => normalizeCategoryKey(s.topography_type) === categoryFilter);
+
+  // マーカーの描画更新
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    markersRef.current.forEach((m) => m.remove());
+    markersRef.current = [];
+
+    filteredSpots.forEach((spot) => {
+      const catMeta = getCategoryMeta(spot.topography_type);
+      const color = spot.latest_flow_status
+        ? STATUS_META[spot.latest_flow_status]?.color || catMeta.defaultPinColor
+        : catMeta.defaultPinColor;
+
+      const marker = new maplibregl.Marker({ color })
+        .setLngLat([spot.lng, spot.lat])
+        .addTo(map);
+
+      const el = marker.getElement();
+      el.title = `[${catMeta.shortLabel}] ${spot.name}（最終更新: ${formatRelativeTime(spot.updated_at)}）`;
+      if (isRecentlyUpdated(spot.updated_at)) {
+        el.style.filter = 'drop-shadow(0 0 6px rgba(16, 185, 129, 0.9))';
+      }
+
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        setSelectedSpot(spot);
+        setShowLogForm(false);
+        setIsEditingSpot(false);
+        setShowRecentUpdates(false);
+        fetchLogs(spot.id);
+      });
+
+      markersRef.current.push(marker);
+    });
+  }, [filteredSpots, fetchLogs]);
+
+  // ストップウォッチ計測処理
+  useEffect(() => {
+    if (!timerRunning) return;
+    const start = Date.now() - elapsedSec * 1000;
+    const id = setInterval(() => {
+      setElapsedSec(Number(((Date.now() - start) / 1000).toFixed(2)));
+    }, 50);
+    return () => clearInterval(id);
+  }, [timerRunning, elapsedSec]);
+
+  const calculatedLMin =
+    elapsedSec > 0 ? Number(((bottleMl / 1000) / (elapsedSec / 60)).toFixed(2)) : null;
+
+  // ログイン要求チェック
+  const requireLogin = (noticeMessage: string): boolean => {
+    if (currentUser) return true;
+    setAuthMode('login');
+    setAuthError(null);
+    setAuthNotice(noticeMessage);
+    setShowAuthModal(true);
+    return false;
+  };
+
+  // ワンタップで現在地GPSを取得し、地図を移動して登録フォームを開く
+  const handleRegisterAtCurrentLocation = () => {
+    if (!requireLogin('現在地に水辺を登録するにはログインが必要です。')) return;
+    if (isLocatingGps) return;
+
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setGpsError('お使いのブラウザはGPS位置情報に対応していません。');
+      return;
+    }
+
+    setIsLocatingGps(true);
+    setGpsError(null);
+    setSelectedSpot(null);
+    setShowRecentUpdates(false);
+
+    // MapLibreの青い現在地追従も同時に有効化
+    try {
+      geolocateControlRef.current?.trigger();
+    } catch {
+      // trigger失敗時は下のgetCurrentPositionのみで座標取得
+    }
+
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        const accuracy =
+          typeof pos.coords.accuracy === 'number' ? Math.round(pos.coords.accuracy) : null;
+
+        setUserLocation({ lat, lng, accuracy });
+        setCoordSource('gps');
+        setIsAddingSpot(true);
+        setNewCoords({ lat, lng });
+        setIsLocatingGps(false);
+
+        mapRef.current?.flyTo({
+          center: [lng, lat],
+          zoom: 16,
+          duration: 850,
+        });
+
+        fetchSpotMetadata(lat, lng);
+        setTimeout(() => nameInputRef.current?.focus(), 80);
+      },
+      (err) => {
+        setIsLocatingGps(false);
+        if (err.code === err.PERMISSION_DENIED) {
+          setGpsError('位置情報の利用が拒否されています。ブラウザの設定から許可してください。');
+        } else {
+          setGpsError(
+            '現在地を取得できませんでした。屋外で再試行するか、地図をタップして場所を指定してください。'
+          );
+        }
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: 10000,
+        maximumAge: 0,
+      }
+    );
+  };
+
+  // ユーザー登録・ログイン送信
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (isAuthLoading) return;
+    setAuthError(null);
+    setAuthNotice(null);
+    setIsAuthLoading(true);
+
+    try {
+      if (authMode === 'signup') {
+        if (!authDisplayName.trim()) {
+          setAuthError('表示名（ニックネーム）を入力してください。');
+          setIsAuthLoading(false);
+          return;
+        }
+        const { data, error } = await supabase.auth.signUp({
+          email: authEmail.trim(),
+          password: authPassword,
+          options: {
+            data: { display_name: authDisplayName.trim() },
+          },
+        });
+        if (error) {
+          setAuthError(error.message);
+          return;
+        }
+        if (data.session) {
+          setShowAuthModal(false);
+          setAuthPassword('');
+        } else {
+          setAuthNotice(
+            '確認メールを送信しました。メール内のリンクをクリックした後、ログインしてください。'
+          );
+          setAuthMode('login');
+        }
+      } else {
+        const { error } = await supabase.auth.signInWithPassword({
+          email: authEmail.trim(),
+          password: authPassword,
+        });
+        if (error) {
+          setAuthError('メールアドレスまたはパスワードが正しくありません。');
+          return;
+        }
+        setShowAuthModal(false);
+        setAuthPassword('');
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : '認証エラーが発生しました');
+    } finally {
+      setIsAuthLoading(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    await supabase.auth.signOut();
+    setIsAddingSpot(false);
+    setShowLogForm(false);
+    setIsEditingSpot(false);
+  };
+
+  // 新規スポット登録送信
+  const handleCreateSpot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newCoords || isSavingSpot) return;
+    if (!requireLogin('新しい水辺を登録するにはログインが必要です。')) return;
+
+    if (!newName.trim()) {
+      setSpotError('場所の名前を入力してください。');
+      nameInputRef.current?.focus();
+      return;
+    }
+
+    setIsSavingSpot(true);
+    setSpotError(null);
+
+    try {
+      const { error } = await supabase.rpc('create_spring_spot', {
+        p_name: newName.trim(),
+        p_topography_type: newCategory,
+        p_description: newDesc.trim() || null,
+        p_lat: newCoords.lat,
+        p_lng: newCoords.lng,
+        p_elevation_m: elevationInfo?.elevation_m ?? null,
+        p_geology_symbol: geologyInfo?.symbol || null,
+        p_geology_age: geologyInfo?.formationAge_ja || null,
+        p_geology_group: geologyInfo?.group_ja || null,
+        p_geology_lithology: geologyInfo?.lithology_ja || null,
+        p_geology_color: geologyInfo?.color || null,
+      });
+
+      if (error) {
+        setSpotError(`登録エラー: ${error.message}`);
+        return;
+      }
+
+      setNewName('');
+      setNewDesc('');
+      setNewCoords(null);
+      setGeologyInfo(null);
+      setElevationInfo(null);
+      setIsAddingSpot(false);
+      await fetchSpots();
+    } catch (err) {
+      setSpotError(
+        `通信エラー: ${err instanceof Error ? err.message : '登録に失敗しました'}`
+      );
+    } finally {
+      setIsSavingSpot(false);
+    }
+  };
+
+  // スポット基本情報の編集保存
+  const handleStartEditSpot = () => {
+    if (!selectedSpot) return;
+    if (!requireLogin('場所情報を編集するにはログインが必要です。')) return;
+    setEditName(selectedSpot.name);
+    setEditCategory(normalizeCategoryKey(selectedSpot.topography_type));
+    setEditDesc(selectedSpot.description || '');
+    setIsEditingSpot(true);
+  };
+
+  const handleSaveEditSpot = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedSpot || !editName.trim() || isUpdatingSpot) return;
+    setIsUpdatingSpot(true);
+
+    try {
+      const { error } = await supabase
+        .from('spring_spots')
+        .update({
+          name: editName.trim(),
+          topography_type: editCategory,
+          description: editDesc.trim() || null,
+        })
+        .eq('id', selectedSpot.id);
+
+      if (!error) {
+        setIsEditingSpot(false);
+        await fetchSpots();
+      }
+    } finally {
+      setIsUpdatingSpot(false);
+    }
+  };
+
+  // クイック記録フォームを開く
+  const handleOpenLogForm = () => {
+    if (!requireLogin('水辺の記録を投稿するにはログインが必要です。')) return;
+    setObservedAtInput(getNowLocalInput());
+    setShowAdvancedMetrics(false);
+    setDetailFlowMode('none');
+    setLogError(null);
+    setShowLogForm(true);
+  };
+
+  // クイック記録 ＆ 詳細計測ログ投稿送信
+  const handleCreateLog = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedSpot || isSavingLog) return;
+
+    setIsSavingLog(true);
+    setLogError(null);
+
+    let finalDischarge: number | null = null;
+    let level = 1;
+    if (detailFlowMode === 'bottle' && calculatedLMin !== null) {
+      level = 2;
+      finalDischarge = calculatedLMin;
+    } else if (detailFlowMode === 'direct' && directDischargeLMin.trim() !== '') {
+      level = 2;
+      finalDischarge = Number(directDischargeLMin);
+    }
+
+    const observedIso = observedAtInput
+      ? new Date(observedAtInput).toISOString()
+      : new Date().toISOString();
+
+    const payload = {
+      spot_id: selectedSpot.id,
+      measurement_level: level,
+      flow_status: flowStatus,
+      bottle_volume_ml: detailFlowMode === 'bottle' ? bottleMl : null,
+      fill_seconds: detailFlowMode === 'bottle' && elapsedSec > 0 ? elapsedSec : null,
+      discharge_l_min: finalDischarge,
+      meter_reading_m3: meterReadingM3 ? Number(meterReadingM3) : null,
+      water_temp_c: waterTemp ? Number(waterTemp) : null,
+      ec_us_cm: ecUsCm ? Number(ecUsCm) : null,
+      ph: phVal ? Number(phVal) : null,
+      comment: comment.trim() || null,
+      observed_at: observedIso,
+    };
+
+    try {
+      const { error } = await supabase.from('discharge_logs').insert(payload);
+      if (error) {
+        setLogError(`保存エラー: ${error.message}`);
+        return;
+      }
+
+      setShowLogForm(false);
+      setShowAdvancedMetrics(false);
+      setDetailFlowMode('none');
+      setElapsedSec(0);
+      setDirectDischargeLMin('');
+      setMeterReadingM3('');
+      setWaterTemp('');
+      setEcUsCm('');
+      setPhVal('');
+      setComment('');
+      await fetchLogs(selectedSpot.id);
+      await fetchSpots();
+    } catch (err) {
+      setLogError(`通信エラー: ${err instanceof Error ? err.message : '保存に失敗しました'}`);
+    } finally {
+      setIsSavingLog(false);
+    }
+  };
+
+  // 更新履歴リストからスポットへ移動
+  const handleSelectFromHistory = (spot: SpringSpot) => {
+    setShowRecentUpdates(false);
+    setSelectedSpot(spot);
+    setShowLogForm(false);
+    setIsEditingSpot(false);
+    fetchLogs(spot.id);
+    mapRef.current?.flyTo({
+      center: [spot.lng, spot.lat],
+      zoom: 15,
+      duration: 900,
+    });
+  };
+
+  const selectedCatMeta = selectedSpot ? getCategoryMeta(selectedSpot.topography_type) : null;
+
+  return (
+    <div className="relative h-screen w-screen overflow-hidden bg-slate-100 text-slate-800">
+      {/* 全画面マップ */}
+      <div ref={mapContainer} className="h-full w-full" />
+
+      {/* 上部ツールバー（スマホでの横スクロール対応） */}
+      <div className="absolute top-3 left-3 z-10 flex max-w-[calc(100vw-4.2rem)] flex-col gap-2">
+        {/* 1段目：ブランド・現在地登録・地図レイヤー・ログイン */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
+          <div className="flex shrink-0 items-center gap-2 rounded-xl bg-white/95 px-3 py-2 shadow-md backdrop-blur">
+            <Droplets className="h-5 w-5 text-blue-600" />
+            <div>
+              <div className="text-sm leading-tight font-bold tracking-tight">水辺ログ</div>
+              <div className="hidden text-[10px] leading-tight text-slate-500 sm:block">
+                水を感じる場所マップ
+              </div>
+            </div>
+          </div>
+
+          {/* 現在地GPSからワンタップ水辺登録 */}
+          <button
+            type="button"
+            onClick={handleRegisterAtCurrentLocation}
+            disabled={isLocatingGps}
+            className="flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-md transition hover:bg-emerald-700 active:bg-emerald-800 disabled:opacity-60"
+          >
+            {isLocatingGps ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <LocateFixed className="h-4 w-4" />
+            )}
+            {isLocatingGps ? '現在地取得中...' : '現在地に登録'}
+          </button>
+
+          {/* 地図タップで水辺追加 */}
+          <button
+            type="button"
+            onClick={() => {
+              if (!isAddingSpot && !requireLogin('新しい水辺を登録するにはログインが必要です。')) {
+                return;
+              }
+              setIsAddingSpot(!isAddingSpot);
+              setNewCoords(null);
+              setGeologyInfo(null);
+              setElevationInfo(null);
+              setSpotError(null);
+              setSelectedSpot(null);
+              setShowRecentUpdates(false);
+            }}
+            className={`flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-bold shadow-md transition ${
+              isAddingSpot
+                ? 'bg-amber-600 text-white'
+                : 'bg-white/95 text-slate-800 hover:bg-white'
+            }`}
+          >
+            <Plus className="h-4 w-4" />
+            {isAddingSpot ? '地図タップ待機中' : '地図から追加'}
+          </button>
+
+          {/* ベース地図切替 */}
+          <div className="flex shrink-0 rounded-xl bg-white/95 p-1 shadow-md backdrop-blur">
+            <button
+              type="button"
+              onClick={() => switchBaseMap('pale')}
+              className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                baseMap === 'pale'
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              淡色地図
+            </button>
+            <button
+              type="button"
+              onClick={() => switchBaseMap('photo')}
+              className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+                baseMap === 'photo'
+                  ? 'bg-blue-600 text-white'
+                  : 'text-slate-700 hover:bg-slate-100'
+              }`}
+            >
+              <Satellite className="h-3.5 w-3.5" />
+              衛星写真
+            </button>
+          </div>
+
+          {/* 地質図透過度スライダー */}
+          <div className="flex shrink-0 items-center gap-2 rounded-xl bg-white/95 px-3 py-2 text-xs shadow-md backdrop-blur">
+            <MapIcon className="h-4 w-4 shrink-0 text-amber-600" />
+            <label htmlFor="geology-opacity" className="font-medium whitespace-nowrap text-slate-700">
+              地質図
+            </label>
+            <input
+              id="geology-opacity"
+              type="range"
+              min={0}
+              max={1}
+              step={0.05}
+              value={geologyOpacity}
+              onChange={(e) => handleGeologyOpacityChange(Number(e.target.value))}
+              className="h-1.5 w-16 cursor-pointer accent-amber-600 sm:w-20"
+            />
+            <span className="w-8 text-right font-mono text-[11px] text-slate-500">
+              {Math.round(geologyOpacity * 100)}%
+            </span>
+          </div>
+
+          {/* 陰影起伏図 ON/OFF */}
+          <button
+            type="button"
+            onClick={toggleHillshade}
+            className={`flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium shadow-md transition ${
+              showHillshade ? 'bg-slate-800 text-white' : 'bg-white/95 text-slate-700'
+            }`}
+          >
+            <Layers className="h-3.5 w-3.5" />
+            陰影起伏 {showHillshade ? 'ON' : 'OFF'}
+          </button>
+
+          {/* 地名・交通 ON/OFF */}
+          <button
+            type="button"
+            onClick={toggleVectorOverlay}
+            className={`flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium shadow-md transition ${
+              showVectorOverlay ? 'bg-indigo-700 text-white' : 'bg-white/95 text-slate-700'
+            }`}
+          >
+            <TrainFront className="h-3.5 w-3.5" />
+            地名・交通 {showVectorOverlay ? 'ON' : 'OFF'}
+          </button>
+
+          {/* 最近の更新履歴 */}
+          <button
+            type="button"
+            onClick={() => {
+              setShowRecentUpdates(!showRecentUpdates);
+              setSelectedSpot(null);
+            }}
+            className={`flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium shadow-md transition ${
+              showRecentUpdates ? 'bg-amber-600 text-white' : 'bg-white/95 text-slate-700'
+            }`}
+          >
+            <History className="h-3.5 w-3.5" />
+            更新履歴 ({spots.length})
+          </button>
+
+          {/* ログイン / ユーザー表示 */}
+          {currentUser ? (
+            <div className="flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-medium text-white shadow-md">
+              <UserIcon className="h-3.5 w-3.5 text-emerald-400" />
+              <span>{getUserDisplayName(currentUser)}</span>
+              <button
+                type="button"
+                onClick={handleLogout}
+                title="ログアウト"
+                className="ml-1 rounded p-0.5 text-slate-300 hover:bg-slate-700 hover:text-white"
+              >
+                <LogOut className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode('login');
+                setAuthError(null);
+                setAuthNotice(null);
+                setShowAuthModal(true);
+              }}
+              className="flex shrink-0 items-center gap-1.5 rounded-xl bg-white/95 px-3 py-2.5 text-xs font-bold text-blue-700 shadow-md transition hover:bg-blue-50"
+            >
+              <UserIcon className="h-3.5 w-3.5" />
+              ログイン / 登録
+            </button>
+          )}
+        </div>
+
+        {/* 2段目：水辺カテゴリ絞り込みバー */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
+          <button
+            type="button"
+            onClick={() => setCategoryFilter('all')}
+            className={`shrink-0 rounded-full px-3 py-1 text-xs font-bold shadow-sm transition ${
+              categoryFilter === 'all'
+                ? 'bg-slate-900 text-white'
+                : 'bg-white/90 text-slate-700 hover:bg-white'
+            }`}
+          >
+            すべて ({spots.length})
+          </button>
+          {Object.entries(WATER_CATEGORIES).map(([key, meta]) => {
+            const count = spots.filter((s) => normalizeCategoryKey(s.topography_type) === key).length;
+            const active = categoryFilter === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setCategoryFilter(active ? 'all' : key)}
+                className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium shadow-sm transition ${
+                  active
+                    ? 'bg-blue-600 font-bold text-white'
+                    : 'bg-white/90 text-slate-700 hover:bg-white'
+                }`}
+              >
+                {meta.label} ({count})
+              </button>
+            );
+          })}
+        </div>
+
+        {/* GPSエラー通知バナー */}
+        {gpsError && (
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50/95 px-3 py-2 text-xs text-rose-800 shadow-md">
+            <span>{gpsError}</span>
+            <button type="button" onClick={() => setGpsError(null)}>
+              <X className="h-4 w-4 text-rose-500" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* 地図タップ待機中のフローティングガイド（現在地切替ボタン付き） */}
+      {isAddingSpot && !newCoords && (
+        <div className="absolute bottom-6 left-1/2 z-20 flex w-[92%] max-w-md -translate-x-1/2 items-center justify-between gap-2 rounded-2xl bg-slate-900/95 px-4 py-3 text-xs text-white shadow-2xl backdrop-blur">
+          <div>
+            <div className="font-bold">登録する水辺の場所を選択</div>
+            <div className="text-[11px] text-slate-300">
+              地図上の場所をタップするか、現在地GPSを使用
+            </div>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleRegisterAtCurrentLocation}
+              disabled={isLocatingGps}
+              className="flex items-center gap-1 rounded-xl bg-emerald-500 px-3 py-2 font-bold text-slate-950 hover:bg-emerald-400"
+            >
+              <Navigation className="h-3.5 w-3.5" />
+              現在地を使う
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsAddingSpot(false)}
+              className="rounded-xl bg-slate-800 p-2 text-slate-300 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ユーザー登録・ログインモーダル */}
+      {showAuthModal && (
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h2 className="text-base font-bold">
+                {authMode === 'login' ? 'ログイン' : '新規ユーザー登録'}
+              </h2>
+              <button type="button" onClick={() => setShowAuthModal(false)}>
+                <X className="h-5 w-5 text-slate-400" />
+              </button>
+            </div>
+
+            <div className="mb-4 flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('login');
+                  setAuthError(null);
+                }}
+                className={`flex-1 rounded-lg py-2 transition ${
+                  authMode === 'login' ? 'bg-white text-blue-600 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                ログイン
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthMode('signup');
+                  setAuthError(null);
+                }}
+                className={`flex-1 rounded-lg py-2 transition ${
+                  authMode === 'signup' ? 'bg-white text-blue-600 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                新規登録
+              </button>
+            </div>
+
+            {authNotice && (
+              <div className="mb-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800">
+                {authNotice}
+              </div>
+            )}
+
+            {authError && (
+              <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                {authError}
+              </div>
+            )}
+
+            <form onSubmit={handleAuthSubmit} className="space-y-3">
+              {authMode === 'signup' && (
+                <div>
+                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                    表示名（記録者名として公開されます）
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="例：水辺ウォッチャー"
+                    value={authDisplayName}
+                    onChange={(e) => setAuthDisplayName(e.target.value)}
+                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700">
+                  メールアドレス
+                </label>
+                <input
+                  type="email"
+                  required
+                  placeholder="name@example.com"
+                  value={authEmail}
+                  onChange={(e) => setAuthEmail(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700">
+                  パスワード（6文字以上）
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  placeholder="••••••"
+                  value={authPassword}
+                  onChange={(e) => setAuthPassword(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={isAuthLoading}
+                className="w-full rounded-lg bg-blue-600 py-2.5 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                {isAuthLoading
+                  ? '処理中...'
+                  : authMode === 'login'
+                    ? 'ログインする'
+                    : 'アカウントを作成する'}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* 最近の更新履歴パネル */}
+      {showRecentUpdates && (
+        <div className="absolute top-28 left-3 z-20 max-h-[70vh] w-[92%] max-w-md overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl">
+          <div className="mb-3 flex items-center justify-between border-b pb-2">
+            <div>
+              <h2 className="text-sm font-bold">最近更新された水辺スポット</h2>
+              <p className="text-[11px] text-slate-500">
+                新規登録・場所情報編集・観測記録の最終更新順
+              </p>
+            </div>
+            <button type="button" onClick={() => setShowRecentUpdates(false)}>
+              <X className="h-5 w-5 text-slate-400" />
+            </button>
+          </div>
+
+          <div className="space-y-2">
+            {spots.map((spot) => {
+              const cat = getCategoryMeta(spot.topography_type);
+              return (
+                <button
+                  key={spot.id}
+                  type="button"
+                  onClick={() => handleSelectFromHistory(spot)}
+                  className="w-full rounded-xl border border-slate-100 bg-slate-50 p-3 text-left transition hover:border-blue-300 hover:bg-blue-50/40"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <span
+                        className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${cat.badgeClass}`}
+                      >
+                        {cat.shortLabel}
+                      </span>
+                      <span className="font-bold text-slate-900">{spot.name}</span>
+                    </div>
+                    <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-800">
+                      {formatRelativeTime(spot.updated_at)}
+                    </span>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
+                    <span>更新日時: {formatDateTime(spot.updated_at)}</span>
+                    {spot.updated_by_name && <span>更新者: {spot.updated_by_name}</span>}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* 10秒クイック新規水辺登録モーダル */}
+      {isAddingSpot && newCoords && (
+        <div className="absolute bottom-4 left-1/2 z-20 max-h-[82vh] w-[94%] max-w-md -translate-x-1/2 overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl">
+          <div className="mb-1 flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <h2 className="font-bold">新しい水辺を登録</h2>
+              {coordSource === 'gps' && (
+                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                  <LocateFixed className="h-3 w-3" />
+                  GPS現在地
+                  {userLocation?.accuracy ? ` (±${userLocation.accuracy}m)` : ''}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setNewCoords(null);
+                setGeologyInfo(null);
+                setElevationInfo(null);
+                setSpotError(null);
+              }}
+            >
+              <X className="h-5 w-5 text-slate-400" />
+            </button>
+          </div>
+          <p className="mb-3 font-mono text-[11px] text-slate-500">
+            {newCoords.lat}, {newCoords.lng}
+          </p>
+
+          {/* 標高・地質の自動取得ステータス */}
+          <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-700">
+            {isLoadingMeta ? (
+              <span className="flex items-center gap-1.5 text-slate-500">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
+                標高・地質を自動取得中...
+              </span>
+            ) : (
+              <>
+                <span className="flex items-center gap-1 font-mono font-bold text-emerald-800">
+                  <Mountain className="h-3.5 w-3.5 text-emerald-600" />
+                  {elevationInfo?.elevation_m !== null && elevationInfo?.elevation_m !== undefined
+                    ? `標高 ${elevationInfo.elevation_m}m`
+                    : '標高 --'}
+                </span>
+                <span className="text-slate-300">|</span>
+                <span className="flex items-center gap-1.5 font-medium text-amber-900">
+                  {geologyInfo?.color && (
+                    <span
+                      className="inline-block h-2.5 w-2.5 rounded-full border border-slate-400"
+                      style={{ backgroundColor: geologyInfo.color }}
+                    />
+                  )}
+                  {geologyInfo?.lithology_ja || '地質データ取得済'}
+                </span>
+              </>
+            )}
+          </div>
+
+          {spotError && (
+            <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+              {spotError}
+            </div>
+          )}
+
+          <form onSubmit={handleCreateSpot} className="space-y-3">
+            <div>
+              <label className="mb-1.5 block text-xs font-bold text-slate-700">
+                1. 水辺のタイプ
+              </label>
+              <div className="grid grid-cols-2 gap-1.5">
+                {Object.entries(WATER_CATEGORIES).map(([key, meta]) => {
+                  const selected = newCategory === key;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setNewCategory(key)}
+                      className={`rounded-xl border px-3 py-2 text-left text-xs font-bold transition ${
+                        selected
+                          ? 'border-blue-600 bg-blue-600 text-white shadow-xs'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      {meta.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-bold text-slate-700">
+                2. 場所の名前（必須）
+              </label>
+              <input
+                ref={nameInputRef}
+                type="text"
+                placeholder="例：〇〇神社の湧水、△△渓谷の滝、□□親水公園"
+                value={newName}
+                onChange={(e) => {
+                  setNewName(e.target.value);
+                  if (spotError) setSpotError(null);
+                }}
+                className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <input
+                type="text"
+                placeholder="ひとことメモ（任意・例：木陰で水音が心地よい）"
+                value={newDesc}
+                onChange={(e) => setNewDesc(e.target.value)}
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={isSavingSpot}
+              className="w-full cursor-pointer rounded-xl bg-emerald-600 py-3 text-sm font-bold text-white shadow hover:bg-emerald-700 disabled:opacity-50"
+            >
+              {isSavingSpot ? '登録中...' : 'この水辺を登録する'}
+            </button>
+          </form>
+        </div>
+      )}
+
+      {/* スポット詳細 ＆ 10秒クイック記録 ＆ 折りたたみ詳細計測パネル */}
+      {selectedSpot && (
+        <div className="absolute right-0 bottom-0 left-0 z-20 mx-auto max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-t-2xl bg-white p-5 shadow-2xl md:right-4 md:bottom-4 md:left-auto md:rounded-2xl">
+          <div className="mb-2 flex items-start justify-between">
+            <div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {selectedCatMeta && (
+                  <span
+                    className={`inline-block rounded border px-2 py-0.5 text-xs font-bold ${selectedCatMeta.badgeClass}`}
+                  >
+                    {selectedCatMeta.label}
+                  </span>
+                )}
+                {selectedSpot.elevation_m !== null && (
+                  <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-0.5 font-mono text-xs font-medium text-emerald-800">
+                    標高 {selectedSpot.elevation_m}m
+                  </span>
+                )}
+                {selectedSpot.geology_lithology && (
+                  <span className="inline-flex items-center gap-1.5 rounded bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900">
+                    {selectedSpot.geology_color && (
+                      <span
+                        className="inline-block h-2.5 w-2.5 rounded-full border border-slate-400"
+                        style={{ backgroundColor: selectedSpot.geology_color }}
+                      />
+                    )}
+                    {selectedSpot.geology_lithology}
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 flex items-center gap-2">
+                <h2 className="text-lg font-bold">{selectedSpot.name}</h2>
+                {!isEditingSpot && (
+                  <button
+                    type="button"
+                    onClick={handleStartEditSpot}
+                    title="場所情報を編集"
+                    className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+              {selectedSpot.geology_age && (
+                <p className="text-[11px] text-slate-500">
+                  地質時代：{selectedSpot.geology_age}
+                  {selectedSpot.geology_symbol ? ` [${selectedSpot.geology_symbol}]` : ''}
+                </p>
+              )}
+            </div>
+            <button type="button" onClick={() => setSelectedSpot(null)}>
+              <X className="h-5 w-5 text-slate-400" />
+            </button>
+          </div>
+
+          {/* 最終更新日時・更新者・登録者ステータスバー */}
+          <div className="mb-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="font-bold text-slate-800">
+                最終更新: {formatDateTime(selectedSpot.updated_at)}（
+                {formatRelativeTime(selectedSpot.updated_at)}）
+              </span>
+              {selectedSpot.updated_by_name && (
+                <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-700 shadow-2xs">
+                  更新者: {selectedSpot.updated_by_name}
+                </span>
+              )}
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500">
+              <span>初回登録: {formatDateTime(selectedSpot.created_at)}</span>
+              {selectedSpot.created_by_name && (
+                <span>登録者: {selectedSpot.created_by_name}</span>
+              )}
+            </div>
+          </div>
+
+          {/* 場所情報のインライン編集フォーム */}
+          {isEditingSpot ? (
+            <form
+              onSubmit={handleSaveEditSpot}
+              className="mb-4 space-y-2.5 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3"
+            >
+              <div className="text-xs font-bold text-emerald-900">場所情報の編集</div>
+              <input
+                type="text"
+                required
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+              />
+              <select
+                value={editCategory}
+                onChange={(e) => setEditCategory(e.target.value)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+              >
+                {Object.entries(WATER_CATEGORIES).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    水辺タイプ：{v.label}
+                  </option>
+                ))}
+              </select>
+              <textarea
+                value={editDesc}
+                onChange={(e) => setEditDesc(e.target.value)}
+                placeholder="現場のメモ"
+                rows={2}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+              />
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setIsEditingSpot(false)}
+                  className="flex-1 rounded-lg bg-white py-1.5 text-xs font-bold text-slate-600"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="submit"
+                  disabled={isUpdatingSpot}
+                  className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-emerald-600 py-1.5 text-xs font-bold text-white"
+                >
+                  <Check className="h-3.5 w-3.5" />
+                  {isUpdatingSpot ? '更新中...' : '変更を保存'}
+                </button>
+              </div>
+            </form>
+          ) : (
+            selectedSpot.description && (
+              <p className="mb-3 text-xs text-slate-600">{selectedSpot.description}</p>
+            )
+          )}
+
+          {!showLogForm ? (
+            <>
+              <button
+                type="button"
+                onClick={handleOpenLogForm}
+                className="mb-4 flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-3 text-sm font-bold text-white shadow hover:bg-blue-700"
+              >
+                <Timer className="h-4 w-4" />
+                この水辺のようす・観測データを記録する
+              </button>
+
+              <DischargeChart logs={spotLogs} />
+
+              <h3 className="mb-2 text-xs font-bold text-slate-500">
+                記録履歴（{spotLogs.length}件）
+              </h3>
+              <div className="space-y-2">
+                {spotLogs.length === 0 && (
+                  <p className="py-4 text-center text-xs text-slate-400">まだ記録がありません</p>
+                )}
+                {spotLogs.map((log) => (
+                  <div
+                    key={log.id}
+                    className="rounded-xl border border-slate-100 bg-slate-50 p-3 text-xs"
+                  >
+                    <div className="flex items-center justify-between font-bold">
+                      <span>{STATUS_META[log.flow_status]?.label || log.flow_status}</span>
+                      <span className="font-mono text-[11px] text-slate-400">
+                        {formatDateTime(log.observed_at)}
+                      </span>
+                    </div>
+                    {log.author_name && (
+                      <div className="mt-0.5 text-[10px] text-slate-500">
+                        記録者: {log.author_name}
+                      </div>
+                    )}
+                    <div className="mt-1.5 flex flex-wrap gap-2 font-mono text-[11px]">
+                      {log.discharge_l_min !== null && (
+                        <span className="rounded bg-blue-100/80 px-1.5 py-0.5 font-bold text-blue-800">
+                          流量: {log.discharge_l_min} L/min
+                        </span>
+                      )}
+                      {log.meter_reading_m3 !== null && (
+                        <span className="rounded bg-indigo-100/80 px-1.5 py-0.5 font-bold text-indigo-800">
+                          水量計: {log.meter_reading_m3} m³
+                        </span>
+                      )}
+                      {log.water_temp_c !== null && (
+                        <span className="rounded bg-orange-100/80 px-1.5 py-0.5 font-bold text-orange-800">
+                          水温: {log.water_temp_c} ℃
+                        </span>
+                      )}
+                      {log.ec_us_cm !== null && (
+                        <span className="rounded bg-teal-100/80 px-1.5 py-0.5 text-teal-800">
+                          EC: {log.ec_us_cm} μS/cm
+                        </span>
+                      )}
+                      {log.ph !== null && (
+                        <span className="rounded bg-purple-100/80 px-1.5 py-0.5 text-purple-800">
+                          pH: {log.ph}
+                        </span>
+                      )}
+                    </div>
+                    {log.comment && <p className="mt-1.5 text-slate-600">{log.comment}</p>}
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            <form onSubmit={handleCreateLog} className="space-y-3.5 border-t pt-3">
+              <div>
+                <label className="mb-1.5 block text-xs font-bold text-slate-700">
+                  1. 水のようす・水量感
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {Object.entries(STATUS_META).map(([k, v]) => {
+                    const selected = flowStatus === k;
+                    return (
+                      <button
+                        key={k}
+                        type="button"
+                        onClick={() => setFlowStatus(k)}
+                        className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold transition ${
+                          selected
+                            ? 'border-blue-600 bg-blue-600 text-white shadow-xs'
+                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/60"
+                          style={{ backgroundColor: v.color }}
+                        />
+                        {v.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-bold text-slate-700">
+                  2. ひとことメモ（任意）
+                </label>
+                <input
+                  type="text"
+                  placeholder="例：透明度がすごい、冷たくて気持ちいい、水音が涼しい"
+                  value={comment}
+                  onChange={(e) => setComment(e.target.value)}
+                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2">
+                <span className="flex items-center gap-1 text-xs font-medium text-slate-600">
+                  <CalendarClock className="h-3.5 w-3.5 text-blue-600" />
+                  日時
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="datetime-local"
+                    required
+                    value={observedAtInput}
+                    onChange={(e) => setObservedAtInput(e.target.value)}
+                    className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[11px]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setObservedAtInput(getNowLocalInput())}
+                    className="rounded-lg bg-white px-2 py-1 text-[11px] font-medium text-slate-600 shadow-2xs hover:bg-slate-100"
+                  >
+                    今
+                  </button>
+                </div>
+              </div>
+
+              {/* 折りたたみ式：専門計測パネル */}
+              <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedMetrics(!showAdvancedMetrics)}
+                  className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-slate-100/80"
+                >
+                  <span className="flex items-center gap-1.5">
+                    <SlidersHorizontal className="h-3.5 w-3.5 text-blue-600" />
+                    詳細計測を入力（任意：ボトル・流量計・水量計・水温・EC・pH）
+                  </span>
+                  {showAdvancedMetrics ? (
+                    <ChevronUp className="h-4 w-4 text-slate-500" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4 text-slate-500" />
+                  )}
+                </button>
+
+                {showAdvancedMetrics && (
+                  <div className="space-y-3 border-t border-slate-200 bg-white p-3.5">
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                        流量の計測（L/min）
+                      </label>
+                      <div className="flex gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setDetailFlowMode('none')}
+                          className={`flex-1 rounded-lg py-1.5 text-xs font-bold ${
+                            detailFlowMode === 'none'
+                              ? 'bg-slate-800 text-white'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          入力しない
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDetailFlowMode('bottle')}
+                          className={`flex-1 rounded-lg py-1.5 text-xs font-bold ${
+                            detailFlowMode === 'bottle'
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          ボトル計測
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDetailFlowMode('direct')}
+                          className={`flex-1 rounded-lg py-1.5 text-xs font-bold ${
+                            detailFlowMode === 'direct'
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-slate-100 text-slate-600'
+                          }`}
+                        >
+                          流量計・直接入力
+                        </button>
+                      </div>
+                    </div>
+
+                    {detailFlowMode === 'bottle' && (
+                      <div className="rounded-xl bg-blue-50 p-3 text-center">
+                        <div className="mb-2 flex justify-center gap-2 text-xs">
+                          {[500, 1000, 2000].map((ml) => (
+                            <button
+                              key={ml}
+                              type="button"
+                              onClick={() => setBottleMl(ml)}
+                              className={`rounded px-2.5 py-1 font-medium ${
+                                bottleMl === ml
+                                  ? 'bg-blue-600 text-white'
+                                  : 'bg-white text-slate-700'
+                              }`}
+                            >
+                              {ml}mL
+                            </button>
+                          ))}
+                        </div>
+                        <div className="my-1 font-mono text-2xl font-bold text-slate-800">
+                          {elapsedSec.toFixed(2)} 秒
+                        </div>
+                        {calculatedLMin !== null && (
+                          <div className="mb-2 text-sm font-bold text-blue-700">
+                            換算流量：{calculatedLMin} L/min
+                          </div>
+                        )}
+                        <div className="flex justify-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setTimerRunning(!timerRunning)}
+                            className={`rounded-lg px-4 py-1.5 text-xs font-bold text-white ${
+                              timerRunning ? 'bg-rose-600' : 'bg-emerald-600'
+                            }`}
+                          >
+                            {timerRunning ? 'ストップ' : '計測スタート'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setTimerRunning(false);
+                              setElapsedSec(0);
+                            }}
+                            className="rounded-lg bg-white px-3 py-1.5 text-xs text-slate-600"
+                          >
+                            リセット
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {detailFlowMode === 'direct' && (
+                      <div className="rounded-xl bg-blue-50 p-3">
+                        <label className="mb-1 block text-xs font-bold text-blue-900">
+                          実測流量 L/min
+                        </label>
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="number"
+                            step="0.01"
+                            placeholder="例：12.5"
+                            value={directDischargeLMin}
+                            onChange={(e) => setDirectDischargeLMin(e.target.value)}
+                            className="w-full rounded-lg border border-blue-200 bg-white px-3 py-1.5 font-mono text-sm"
+                          />
+                          <span className="shrink-0 font-mono text-xs text-blue-800">
+                            {directDischargeLMin
+                              ? `(${(Number(directDischargeLMin) / 60).toFixed(3)} L/s)`
+                              : 'L/min'}
+                          </span>
+                        </div>
+                      </div>
+                    )}
+
+                    <div className="rounded-xl border border-indigo-100 bg-indigo-50/50 p-2.5">
+                      <label className="mb-1 flex items-center gap-1 text-xs font-bold text-indigo-950">
+                        <Gauge className="h-3.5 w-3.5 text-indigo-600" />
+                        水量計（積算メーター）指針値 m³
+                      </label>
+                      <input
+                        type="number"
+                        step="0.001"
+                        placeholder="例：1452.380"
+                        value={meterReadingM3}
+                        onChange={(e) => setMeterReadingM3(e.target.value)}
+                        className="w-full rounded-lg border border-indigo-200 bg-white px-3 py-1.5 font-mono text-sm"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                        水質データ（水温・EC・pH）
+                      </label>
+                      <div className="grid grid-cols-3 gap-2">
+                        <input
+                          type="number"
+                          step="0.1"
+                          placeholder="水温 ℃"
+                          value={waterTemp}
+                          onChange={(e) => setWaterTemp(e.target.value)}
+                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
+                        />
+                        <input
+                          type="number"
+                          step="0.1"
+                          placeholder="EC μS/cm"
+                          value={ecUsCm}
+                          onChange={(e) => setEcUsCm(e.target.value)}
+                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
+                        />
+                        <input
+                          type="number"
+                          step="0.01"
+                          placeholder="pH"
+                          value={phVal}
+                          onChange={(e) => setPhVal(e.target.value)}
+                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {logError && (
+                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                  {logError}
+                </div>
+              )}
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowLogForm(false)}
+                  className="flex-1 rounded-xl bg-slate-100 py-2.5 text-xs font-bold"
+                >
+                  キャンセル
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingLog}
+                  className="flex-1 rounded-xl bg-blue-600 py-2.5 text-xs font-bold text-white shadow disabled:opacity-50"
+                >
+                  {isSavingLog ? '保存中...' : '記録を保存する'}
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
