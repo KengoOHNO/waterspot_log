@@ -1,4 +1,4 @@
-﻿import type { Metadata } from "next";
+import type { Metadata } from "next";
 import { Shippori_Mincho, Noto_Sans_JP, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 
@@ -20,7 +20,7 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "水脈図 — SUIMYAKU | 日本全国・水と地形のフィールドマップ",
+  title: "みをづくし — SUIMYAKU | 日本全国・水と地形のフィールドマップ",
   description:
     "名水百選200選をはじめ、日本全国の湧水・沢・滝・川辺・用水路を陰影起伏図と地質図とともに記録する和モダン水辺マップ",
 };

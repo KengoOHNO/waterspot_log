@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as maplibregl from 'maplibre-gl';
@@ -1019,10 +1019,10 @@ export default function SuimyakuMapPage() {
             <div>
               <div className="flex items-baseline gap-1.5">
                 <span className="font-[family-name:var(--font-shippori)] text-base leading-tight font-extrabold tracking-wider text-[#0f233c]">
-                  水脈図
+                  みをづくし
                 </span>
                 <span className="font-[family-name:var(--font-mono)] text-[9px] font-bold tracking-widest text-[#7a6f5d]">
-                  SUIMYAKU
+                  FIELD MAP
                 </span>
               </div>
               <div className="hidden text-[10px] leading-tight text-[#5c5346] sm:block">
@@ -1295,7 +1295,7 @@ export default function SuimyakuMapPage() {
           <div className="w-full max-w-sm rounded-2xl border border-[#d4cab8] bg-[#faf7f0] p-6 shadow-2xl">
             <div className="mb-4 flex items-center justify-between border-b border-[#e2d9c8] pb-3">
               <h2 className="font-[family-name:var(--font-shippori)] text-lg font-extrabold text-[#0f233c]">
-                {authMode === 'login' ? '水脈図へログイン' : '新規観測者登録'}
+                {authMode === 'login' ? 'みをづくしへログイン' : '新規観測者登録'}
               </h2>
               <button type="button" onClick={() => setShowAuthModal(false)}>
                 <X className="h-5 w-5 text-[#7a6f5d]" />
