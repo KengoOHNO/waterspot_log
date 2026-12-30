@@ -2076,7 +2076,7 @@ export default function SuimyakuMapPage() {
           >
             <span className="flex items-center gap-1">
               <Info className="h-3.5 w-3.5 text-[#9a6b26]" />
-              水辺ピン凡例
+              凡例
             </span>
             {showLegend ? (
               <ChevronDown className="h-3.5 w-3.5 text-[#7a6f5d]" />
