@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as maplibregl from 'maplibre-gl';
@@ -37,6 +37,9 @@ import {
   Compass,
   Gem,
   Droplets,
+  MapPin,
+  RotateCcw,
+  RefreshCw,
 } from 'lucide-react';
 
 type ReactionKey =
@@ -348,7 +351,7 @@ function getOrCreateVoterToken(): string {
   return token;
 }
 
-function createSpotMarkerElement(spot: SpringSpot): HTMLElement {
+function createSpotMarkerElement(spot: SpringSpot, isBeingEdited = false): HTMLElement {
   const catMeta = getCategoryMeta(spot.topography_type);
   const meisuiEra = getMeisuiEra(spot.description);
   const isMeisui = meisuiEra !== null;
@@ -368,7 +371,10 @@ function createSpotMarkerElement(spot: SpringSpot): HTMLElement {
   inner.style.display = 'flex';
   inner.style.flexDirection = 'column';
   inner.style.alignItems = 'center';
-  inner.style.transition = 'transform 150ms ease, filter 150ms ease';
+  inner.style.transition = 'transform 150ms ease, filter 150ms ease, opacity 150ms ease';
+  if (isBeingEdited) {
+    inner.style.opacity = '0.45';
+  }
 
   root.addEventListener('mouseenter', () => {
     inner.style.transform = 'scale(1.16) translateY(-2px)';
@@ -478,11 +484,66 @@ function createSpotMarkerElement(spot: SpringSpot): HTMLElement {
   return root;
 }
 
+// 編集中の位置調整用ドラッグ可能プレビューマーカー要素
+function createEditPreviewMarkerElement(): HTMLElement {
+  const root = document.createElement('div');
+  root.style.cursor = 'grab';
+  root.style.userSelect = 'none';
+  root.style.zIndex = '30';
+  root.title = 'ドラッグまたは地図クリックで位置を調整';
+
+  const wrap = document.createElement('div');
+  wrap.style.display = 'flex';
+  wrap.style.flexDirection = 'column';
+  wrap.style.alignItems = 'center';
+
+  const badge = document.createElement('div');
+  badge.textContent = '移動先（ドラッグ可）';
+  badge.style.backgroundColor = '#c53d43';
+  badge.style.color = '#ffffff';
+  badge.style.fontSize = '10px';
+  badge.style.fontWeight = '800';
+  badge.style.padding = '2px 7px';
+  badge.style.borderRadius = '9999px';
+  badge.style.border = '1.5px solid #ffffff';
+  badge.style.boxShadow = '0 2px 6px rgba(0,0,0,0.35)';
+  badge.style.marginBottom = '3px';
+  badge.style.whiteSpace = 'nowrap';
+  wrap.appendChild(badge);
+
+  const circle = document.createElement('div');
+  circle.style.width = '36px';
+  circle.style.height = '36px';
+  circle.style.borderRadius = '9999px';
+  circle.style.backgroundColor = '#c53d43';
+  circle.style.border = '3px solid #ffffff';
+  circle.style.boxShadow = '0 0 0 4px rgba(197, 61, 67, 0.35), 0 4px 12px rgba(0,0,0,0.4)';
+  circle.style.display = 'flex';
+  circle.style.alignItems = 'center';
+  circle.style.justifyContent = 'center';
+  circle.style.color = '#ffffff';
+  circle.innerHTML = `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><line x1="12" y1="2" x2="12" y2="6"/><line x1="12" y1="18" x2="12" y2="22"/><line x1="2" y1="12" x2="6" y2="12"/><line x1="18" y1="12" x2="22" y2="12"/></svg>`;
+  wrap.appendChild(circle);
+
+  const pointer = document.createElement('div');
+  pointer.style.width = '0';
+  pointer.style.height = '0';
+  pointer.style.borderLeft = '6px solid transparent';
+  pointer.style.borderRight = '6px solid transparent';
+  pointer.style.borderTop = '8px solid #c53d43';
+  pointer.style.marginTop = '-1px';
+  wrap.appendChild(pointer);
+
+  root.appendChild(wrap);
+  return root;
+}
+
 export default function SuimyakuMapPage() {
   const mapContainer = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const geolocateControlRef = useRef<maplibregl.GeolocateControl | null>(null);
   const markersRef = useRef<maplibregl.Marker[]>([]);
+  const editPreviewMarkerRef = useRef<maplibregl.Marker | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
   // 認証ステート
@@ -517,11 +578,18 @@ export default function SuimyakuMapPage() {
   const [rankingTab, setRankingTab] = useState<RankingTab>('total');
   const [showLegend, setShowLegend] = useState(true);
 
-  // スポット情報編集用ステート
+  // スポット情報＆位置調整編集用ステート
   const [isEditingSpot, setIsEditingSpot] = useState(false);
   const [editName, setEditName] = useState('');
   const [editCategory, setEditCategory] = useState('spring');
   const [editDesc, setEditDesc] = useState('');
+  const [editLat, setEditLat] = useState('');
+  const [editLng, setEditLng] = useState('');
+  const [editElevationInfo, setEditElevationInfo] = useState<ElevationInfo | null>(null);
+  const [editGeologyInfo, setEditGeologyInfo] = useState<GeologyInfo | null>(null);
+  const [isLoadingEditMeta, setIsLoadingEditMeta] = useState(false);
+  const [isLocatingEditGps, setIsLocatingEditGps] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
   const [isUpdatingSpot, setIsUpdatingSpot] = useState(false);
 
   // ベース地図・レイヤー表示ステート
@@ -650,7 +718,6 @@ export default function SuimyakuMapPage() {
     };
     const targetField = fieldMap[reactionType];
 
-    // 体感ゼロ秒で即座にUI反映（Optimistic UI）
     setPendingReactionKey(stateKey);
     setMyReactions((prev) => ({ ...prev, [stateKey]: nextActive }));
 
@@ -677,7 +744,6 @@ export default function SuimyakuMapPage() {
       });
 
       if (error) {
-        // 失敗時はロールバック
         setMyReactions((prev) => ({ ...prev, [stateKey]: wasActive }));
         await fetchSpots();
       } else if (typeof data === 'boolean' && data !== nextActive) {
@@ -692,7 +758,7 @@ export default function SuimyakuMapPage() {
     }
   };
 
-  // 指定座標の地質凡例と標高を並列取得
+  // 指定座標の地質凡例と標高を並列取得（新規登録用）
   const fetchSpotMetadata = useCallback(async (lat: number, lng: number) => {
     setIsLoadingMeta(true);
     setGeologyInfo(null);
@@ -733,6 +799,47 @@ export default function SuimyakuMapPage() {
     } finally {
       clearTimeout(timeoutId);
       setIsLoadingMeta(false);
+    }
+  }, []);
+
+  // 編集中の位置変更に伴う標高・地質の再取得
+  const fetchEditSpotMetadata = useCallback(async (lat: number, lng: number) => {
+    setIsLoadingEditMeta(true);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+
+    try {
+      const res = await fetch(`/api/geology?lat=${lat}&lng=${lng}`, {
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error('Failed to load spot metadata');
+      const data = await res.json();
+
+      const g = data.geology;
+      if (g) {
+        const hasRgb =
+          typeof g.r === 'number' && typeof g.g === 'number' && typeof g.b === 'number';
+        const color = hasRgb ? `rgb(${g.r}, ${g.g}, ${g.b})` : null;
+        setEditGeologyInfo({
+          symbol: g.symbol || null,
+          formationAge_ja: g.formationAge_ja || null,
+          group_ja: g.group_ja || null,
+          lithology_ja: g.lithology_ja || null,
+          color,
+        });
+      } else {
+        setEditGeologyInfo(null);
+      }
+
+      setEditElevationInfo({
+        elevation_m: typeof data.elevation_m === 'number' ? data.elevation_m : null,
+        elevation_hsrc: data.elevation_hsrc || null,
+      });
+    } catch {
+      // 取得失敗時は既存の値表示を保持
+    } finally {
+      clearTimeout(timeoutId);
+      setIsLoadingEditMeta(false);
     }
   }, []);
 
@@ -961,28 +1068,92 @@ export default function SuimyakuMapPage() {
     setShowVectorOverlay(next);
   };
 
-  // 地図クリックイベント
+  // 地図クリックイベント（新規登録モード ＆ 登録済み位置調整モードの両対応）
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
+    const isPositionPicking = isAddingSpot || (isEditingSpot && Boolean(selectedSpot));
+
     const handleClick = (e: maplibregl.MapMouseEvent) => {
-      if (!isAddingSpot) return;
       const lat = Number(e.lngLat.lat.toFixed(6));
       const lng = Number(e.lngLat.lng.toFixed(6));
-      setCoordSource('map');
-      setNewCoords({ lat, lng });
-      fetchSpotMetadata(lat, lng);
-      setTimeout(() => nameInputRef.current?.focus(), 50);
+
+      if (isEditingSpot && selectedSpot) {
+        setEditLat(String(lat));
+        setEditLng(String(lng));
+        setEditError(null);
+        fetchEditSpotMetadata(lat, lng);
+        return;
+      }
+
+      if (isAddingSpot) {
+        setCoordSource('map');
+        setNewCoords({ lat, lng });
+        fetchSpotMetadata(lat, lng);
+        setTimeout(() => nameInputRef.current?.focus(), 50);
+      }
     };
 
     map.on('click', handleClick);
-    map.getCanvas().style.cursor = isAddingSpot ? 'crosshair' : '';
+    map.getCanvas().style.cursor = isPositionPicking ? 'crosshair' : '';
 
     return () => {
       map.off('click', handleClick);
     };
-  }, [isAddingSpot, fetchSpotMetadata]);
+  }, [isAddingSpot, isEditingSpot, selectedSpot, fetchSpotMetadata, fetchEditSpotMetadata]);
+
+  // 編集中プレビューマーカー（ドラッグ可能）の同期
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map) return;
+
+    if (!isEditingSpot || !selectedSpot) {
+      if (editPreviewMarkerRef.current) {
+        editPreviewMarkerRef.current.remove();
+        editPreviewMarkerRef.current = null;
+      }
+      return;
+    }
+
+    const lat = Number(editLat);
+    const lng = Number(editLng);
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lng) ||
+      lat < -90 ||
+      lat > 90 ||
+      lng < -180 ||
+      lng > 180
+    ) {
+      return;
+    }
+
+    if (!editPreviewMarkerRef.current) {
+      const el = createEditPreviewMarkerElement();
+      const marker = new maplibregl.Marker({
+        element: el,
+        anchor: 'bottom',
+        draggable: true,
+      })
+        .setLngLat([lng, lat])
+        .addTo(map);
+
+      marker.on('dragend', () => {
+        const pos = marker.getLngLat();
+        const nextLat = Number(pos.lat.toFixed(6));
+        const nextLng = Number(pos.lng.toFixed(6));
+        setEditLat(String(nextLat));
+        setEditLng(String(nextLng));
+        setEditError(null);
+        fetchEditSpotMetadata(nextLat, nextLng);
+      });
+
+      editPreviewMarkerRef.current = marker;
+    } else {
+      editPreviewMarkerRef.current.setLngLat([lng, lat]);
+    }
+  }, [isEditingSpot, selectedSpot, editLat, editLng, fetchEditSpotMetadata]);
 
   // カテゴリ＋名水百選フィルタ適用済みスポット一覧
   const meisuiCount = spots.filter((s) => getMeisuiEra(s.description) !== null).length;
@@ -1031,7 +1202,8 @@ export default function SuimyakuMapPage() {
     markersRef.current = [];
 
     filteredSpots.forEach((spot) => {
-      const el = createSpotMarkerElement(spot);
+      const isBeingEdited = isEditingSpot && selectedSpot?.id === spot.id;
+      const el = createSpotMarkerElement(spot, isBeingEdited);
 
       const marker = new maplibregl.Marker({
         element: el,
@@ -1042,6 +1214,9 @@ export default function SuimyakuMapPage() {
 
       el.addEventListener('click', (e) => {
         e.stopPropagation();
+        if (isEditingSpot && selectedSpot && selectedSpot.id !== spot.id) {
+          return;
+        }
         setSelectedSpot(spot);
         setShowLogForm(false);
         setIsEditingSpot(false);
@@ -1052,7 +1227,7 @@ export default function SuimyakuMapPage() {
 
       markersRef.current.push(marker);
     });
-  }, [filteredSpots, fetchLogs]);
+  }, [filteredSpots, fetchLogs, isEditingSpot, selectedSpot]);
 
   // ストップウォッチ計測処理
   useEffect(() => {
@@ -1090,6 +1265,7 @@ export default function SuimyakuMapPage() {
     setIsLocatingGps(true);
     setGpsError(null);
     setSelectedSpot(null);
+    setIsEditingSpot(false);
     setShowRecentUpdates(false);
     setShowRanking(false);
 
@@ -1127,6 +1303,57 @@ export default function SuimyakuMapPage() {
           setGpsError(
             '現在地を取得できませんでした。屋外で再試行するか、地図をタップして場所を指定してください。'
           );
+        }
+      },
+      {
+        enableHighAccuracy: true,
+        timeout: 10000,
+        maximumAge: 0,
+      }
+    );
+  };
+
+  // 編集中のスポット位置を現在地GPSに合わせる
+  const handleSnapEditToCurrentLocation = () => {
+    if (isLocatingEditGps) return;
+    if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setEditError('お使いのブラウザはGPS位置情報に対応していません。');
+      return;
+    }
+
+    setIsLocatingEditGps(true);
+    setEditError(null);
+
+    try {
+      geolocateControlRef.current?.trigger();
+    } catch {}
+
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6));
+        const lng = Number(pos.coords.longitude.toFixed(6));
+        const accuracy =
+          typeof pos.coords.accuracy === 'number' ? Math.round(pos.coords.accuracy) : null;
+
+        setUserLocation({ lat, lng, accuracy });
+        setEditLat(String(lat));
+        setEditLng(String(lng));
+        setIsLocatingEditGps(false);
+
+        mapRef.current?.flyTo({
+          center: [lng, lat],
+          zoom: 16,
+          duration: 750,
+        });
+
+        fetchEditSpotMetadata(lat, lng);
+      },
+      (err) => {
+        setIsLocatingEditGps(false);
+        if (err.code === err.PERMISSION_DENIED) {
+          setEditError('位置情報の利用が拒否されています。ブラウザ設定から許可してください。');
+        } else {
+          setEditError('現在地を取得できませんでした。地図のタップやドラッグで指定してください。');
         }
       },
       {
@@ -1249,35 +1476,111 @@ export default function SuimyakuMapPage() {
     }
   };
 
-  // スポット基本情報の編集保存
+  // スポット基本情報＆位置の編集開始
   const handleStartEditSpot = () => {
     if (!selectedSpot) return;
-    if (!requireLogin('場所情報を編集するにはログインが必要です。')) return;
+    if (!requireLogin('場所情報や位置を調整するにはログインが必要です。')) return;
     setEditName(selectedSpot.name);
     setEditCategory(normalizeCategoryKey(selectedSpot.topography_type));
     setEditDesc(selectedSpot.description || '');
+    setEditLat(String(selectedSpot.lat));
+    setEditLng(String(selectedSpot.lng));
+    setEditElevationInfo({
+      elevation_m: selectedSpot.elevation_m,
+      elevation_hsrc: null,
+    });
+    setEditGeologyInfo({
+      symbol: selectedSpot.geology_symbol,
+      formationAge_ja: selectedSpot.geology_age,
+      group_ja: selectedSpot.geology_group,
+      lithology_ja: selectedSpot.geology_lithology,
+      color: selectedSpot.geology_color,
+    });
+    setEditError(null);
+    setIsAddingSpot(false);
     setIsEditingSpot(true);
   };
 
+  // スポットの位置を編集前の元座標へリセット
+  const handleResetEditCoords = () => {
+    if (!selectedSpot) return;
+    setEditLat(String(selectedSpot.lat));
+    setEditLng(String(selectedSpot.lng));
+    setEditElevationInfo({
+      elevation_m: selectedSpot.elevation_m,
+      elevation_hsrc: null,
+    });
+    setEditGeologyInfo({
+      symbol: selectedSpot.geology_symbol,
+      formationAge_ja: selectedSpot.geology_age,
+      group_ja: selectedSpot.geology_group,
+      lithology_ja: selectedSpot.geology_lithology,
+      color: selectedSpot.geology_color,
+    });
+    setEditError(null);
+    mapRef.current?.flyTo({
+      center: [selectedSpot.lng, selectedSpot.lat],
+      duration: 500,
+    });
+  };
+
+  // スポット基本情報＆調整済み位置の保存
   const handleSaveEditSpot = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedSpot || !editName.trim() || isUpdatingSpot) return;
+    if (!selectedSpot || isUpdatingSpot) return;
+    if (!requireLogin('場所情報を保存するにはログインが必要です。')) return;
+
+    if (!editName.trim()) {
+      setEditError('場所の名前を入力してください。');
+      return;
+    }
+
+    const parsedLat = Number(Number(editLat).toFixed(6));
+    const parsedLng = Number(Number(editLng).toFixed(6));
+    if (
+      !Number.isFinite(parsedLat) ||
+      !Number.isFinite(parsedLng) ||
+      parsedLat < -90 ||
+      parsedLat > 90 ||
+      parsedLng < -180 ||
+      parsedLng > 180
+    ) {
+      setEditError('有効な緯度（-90〜90）・経度（-180〜180）を入力してください。');
+      return;
+    }
+
     setIsUpdatingSpot(true);
+    setEditError(null);
 
     try {
-      const { error } = await supabase
-        .from('spring_spots')
-        .update({
-          name: editName.trim(),
-          topography_type: editCategory,
-          description: editDesc.trim() || null,
-        })
-        .eq('id', selectedSpot.id);
+      const { error } = await supabase.rpc('update_spring_spot', {
+        p_spot_id: selectedSpot.id,
+        p_name: editName.trim(),
+        p_topography_type: editCategory,
+        p_description: editDesc.trim() || null,
+        p_lat: parsedLat,
+        p_lng: parsedLng,
+        p_elevation_m: editElevationInfo?.elevation_m ?? null,
+        p_geology_symbol: editGeologyInfo?.symbol || null,
+        p_geology_age: editGeologyInfo?.formationAge_ja || null,
+        p_geology_group: editGeologyInfo?.group_ja || null,
+        p_geology_lithology: editGeologyInfo?.lithology_ja || null,
+        p_geology_color: editGeologyInfo?.color || null,
+      });
 
-      if (!error) {
-        setIsEditingSpot(false);
-        await fetchSpots();
+      if (error) {
+        setEditError(`保存エラー: ${error.message}`);
+        return;
       }
+
+      setIsEditingSpot(false);
+      await fetchSpots();
+      mapRef.current?.flyTo({
+        center: [parsedLng, parsedLat],
+        duration: 600,
+      });
+    } catch (err) {
+      setEditError(`通信エラー: ${err instanceof Error ? err.message : '更新に失敗しました'}`);
     } finally {
       setIsUpdatingSpot(false);
     }
@@ -1373,6 +1676,10 @@ export default function SuimyakuMapPage() {
 
   const selectedCatMeta = selectedSpot ? getCategoryMeta(selectedSpot.topography_type) : null;
   const selectedMeisuiEra = selectedSpot ? getMeisuiEra(selectedSpot.description) : null;
+  const hasCoordChanged =
+    selectedSpot !== null &&
+    (Math.abs(Number(editLat) - selectedSpot.lat) > 1e-6 ||
+      Math.abs(Number(editLng) - selectedSpot.lng) > 1e-6);
 
   return (
     <div className="relative h-screen w-screen overflow-hidden bg-[#f4efe4] text-[#1c1c1e]">
@@ -1383,12 +1690,12 @@ export default function SuimyakuMapPage() {
       <div className="absolute top-3 left-3 z-10 flex max-w-[calc(100vw-4.2rem)] flex-col gap-2">
         {/* 1段目：タイトル・番付・現在地登録・地図レイヤー・ログイン */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
-          {/* 和モダンブランドプレート（ハンコなし・すっきり明朝ロゴ） */}
+          {/* 和モダンブランドプレート */}
           <div className="flex shrink-0 items-center rounded-xl border border-[#d4cab8] bg-[#faf7f0]/95 px-3.5 py-2 shadow-md backdrop-blur">
             <div>
               <div className="flex items-baseline gap-1.5">
                 <span className="font-[family-name:var(--font-shippori)] text-base leading-tight font-extrabold tracking-wider text-[#0f233c]">
-                  　　澪標
+                  澪標
                 </span>
                 <span className="font-[family-name:var(--font-mono)] text-[9px] font-bold tracking-widest text-[#7a6f5d]">
                   FIELD MAP
@@ -1407,6 +1714,7 @@ export default function SuimyakuMapPage() {
               setShowRanking(!showRanking);
               setShowRecentUpdates(false);
               setSelectedSpot(null);
+              setIsEditingSpot(false);
             }}
             className={`flex shrink-0 items-center gap-1.5 rounded-xl border px-3.5 py-2.5 text-xs font-bold shadow-md transition ${
               showRanking
@@ -1446,6 +1754,7 @@ export default function SuimyakuMapPage() {
               setElevationInfo(null);
               setSpotError(null);
               setSelectedSpot(null);
+              setIsEditingSpot(false);
               setShowRecentUpdates(false);
               setShowRanking(false);
             }}
@@ -1542,6 +1851,7 @@ export default function SuimyakuMapPage() {
               setShowRecentUpdates(!showRecentUpdates);
               setShowRanking(false);
               setSelectedSpot(null);
+              setIsEditingSpot(false);
             }}
             className={`flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-bold shadow-md transition ${
               showRecentUpdates
@@ -1670,7 +1980,6 @@ export default function SuimyakuMapPage() {
             </button>
           </div>
 
-          {/* ランキング部門タブ */}
           <div className="mb-3 flex flex-wrap gap-1.5">
             {RANKING_TABS.map((tab) => {
               const active = rankingTab === tab.key;
@@ -1691,7 +2000,6 @@ export default function SuimyakuMapPage() {
             })}
           </div>
 
-          {/* ランキング一覧 */}
           <div className="space-y-2">
             {rankedSpots.map((spot, idx) => {
               const rank = idx + 1;
@@ -1768,7 +2076,7 @@ export default function SuimyakuMapPage() {
           >
             <span className="flex items-center gap-1">
               <Info className="h-3.5 w-3.5 text-[#9a6b26]" />
-              凡例
+              水辺ピン凡例
             </span>
             {showLegend ? (
               <ChevronDown className="h-3.5 w-3.5 text-[#7a6f5d]" />
@@ -1786,7 +2094,7 @@ export default function SuimyakuMapPage() {
                     百選
                   </span>
                 </span>
-                <span className="font-bold text-[#7c5310]">名水百選</span>
+                <span className="font-bold text-[#7c5310]">名水百選（金枠特別印）</span>
               </div>
 
               <div className="grid grid-cols-2 gap-1 pt-0.5">
@@ -1903,7 +2211,7 @@ export default function SuimyakuMapPage() {
                   <input
                     type="text"
                     required
-                    placeholder="例：雨量降太郎"
+                    placeholder="例：水辺ウォッチャー"
                     value={authDisplayName}
                     onChange={(e) => setAuthDisplayName(e.target.value)}
                     className="w-full rounded-lg border border-[#cfc4b0] bg-white px-3 py-2 text-sm"
@@ -2155,7 +2463,7 @@ export default function SuimyakuMapPage() {
         </div>
       )}
 
-      {/* スポット詳細 ＆ 1クリック評価札 ＆ クイック記録パネル */}
+      {/* スポット詳細 ＆ 1クリック評価札 ＆ 位置調整編集 ＆ クイック記録パネル */}
       {selectedSpot && (
         <div className="absolute right-0 bottom-0 left-0 z-20 mx-auto max-h-[86vh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-[#d4cab8] bg-[#faf7f0] p-5 shadow-2xl md:right-4 md:bottom-4 md:left-auto md:rounded-2xl">
           <div className="mb-2 flex items-start justify-between">
@@ -2206,10 +2514,10 @@ export default function SuimyakuMapPage() {
                   <button
                     type="button"
                     onClick={handleStartEditSpot}
-                    title="場所情報を編集"
-                    className="rounded-lg p-1 text-[#7a6f5d] hover:bg-[#ede7da] hover:text-[#0f233c]"
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#d4cab8] bg-white px-2 py-1 text-[11px] font-bold text-[#0f233c] shadow-2xs hover:bg-[#ede7da]"
                   >
-                    <Pencil className="h-3.5 w-3.5" />
+                    <Pencil className="h-3 w-3 text-[#c53d43]" />
+                    位置・情報を調整
                   </button>
                 )}
               </div>
@@ -2220,89 +2528,95 @@ export default function SuimyakuMapPage() {
                 </p>
               )}
             </div>
-            <button type="button" onClick={() => setSelectedSpot(null)}>
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedSpot(null);
+                setIsEditingSpot(false);
+              }}
+            >
               <X className="h-5 w-5 text-[#7a6f5d]" />
             </button>
           </div>
 
           {/* 誰でも1クリック投票セクション（ログイン不要） */}
-          <div className="mb-3 rounded-2xl border border-[#d9ceb8] bg-[#fdfbf7] p-3 shadow-2xs">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="font-[family-name:var(--font-shippori)] text-xs font-extrabold text-[#0f233c]">
-                1クリックで足跡・評価を残す
-              </span>
-              <span className="text-[10px] text-[#7a6f5d]">ログイン不要・タップで即反映</span>
-            </div>
+          {!isEditingSpot && (
+            <div className="mb-3 rounded-2xl border border-[#d9ceb8] bg-[#fdfbf7] p-3 shadow-2xs">
+              <div className="mb-2 flex items-center justify-between">
+                <span className="font-[family-name:var(--font-shippori)] text-xs font-extrabold text-[#0f233c]">
+                  1クリックで足跡・評価を残す
+                </span>
+                <span className="text-[10px] text-[#7a6f5d]">ログイン不要・タップで即反映</span>
+              </div>
 
-            {/* 訪問ステータス（行った！・行ってみたい！） */}
-            <div className="grid grid-cols-2 gap-2">
-              {(() => {
-                const visitedActive = Boolean(myReactions[`${selectedSpot.id}:visited`]);
-                return (
-                  <button
-                    type="button"
-                    onClick={() => handleToggleReaction(selectedSpot, 'visited')}
-                    className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition active:scale-95 ${
-                      visitedActive
-                        ? 'border-[#8f1d22] bg-[#c53d43] text-white shadow-xs'
-                        : 'border-[#d4cab8] bg-[#faf7f0] text-[#1c1c1e] hover:border-[#c53d43] hover:bg-white'
-                    }`}
-                  >
-                    <Footprints className="h-4 w-4" />
-                    <span>行った！</span>
-                    <span className="rounded-full bg-black/10 px-1.5 py-0.2 font-mono text-[11px]">
-                      {selectedSpot.visited_count}
-                    </span>
-                  </button>
-                );
-              })()}
+              <div className="grid grid-cols-2 gap-2">
+                {(() => {
+                  const visitedActive = Boolean(myReactions[`${selectedSpot.id}:visited`]);
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleReaction(selectedSpot, 'visited')}
+                      className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition active:scale-95 ${
+                        visitedActive
+                          ? 'border-[#8f1d22] bg-[#c53d43] text-white shadow-xs'
+                          : 'border-[#d4cab8] bg-[#faf7f0] text-[#1c1c1e] hover:border-[#c53d43] hover:bg-white'
+                      }`}
+                    >
+                      <Footprints className="h-4 w-4" />
+                      <span>行った！</span>
+                      <span className="rounded-full bg-black/10 px-1.5 py-0.2 font-mono text-[11px]">
+                        {selectedSpot.visited_count}
+                      </span>
+                    </button>
+                  );
+                })()}
 
-              {(() => {
-                const wantActive = Boolean(myReactions[`${selectedSpot.id}:want_to_go`]);
-                return (
-                  <button
-                    type="button"
-                    onClick={() => handleToggleReaction(selectedSpot, 'want_to_go')}
-                    className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition active:scale-95 ${
-                      wantActive
-                        ? 'border-[#8c6218] bg-[#9a6b26] text-white shadow-xs'
-                        : 'border-[#d4cab8] bg-[#faf7f0] text-[#1c1c1e] hover:border-[#9a6b26] hover:bg-white'
-                    }`}
-                  >
-                    <Bookmark className="h-4 w-4" />
-                    <span>行ってみたい！</span>
-                    <span className="rounded-full bg-black/10 px-1.5 py-0.2 font-mono text-[11px]">
-                      {selectedSpot.want_to_go_count}
-                    </span>
-                  </button>
-                );
-              })()}
-            </div>
+                {(() => {
+                  const wantActive = Boolean(myReactions[`${selectedSpot.id}:want_to_go`]);
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => handleToggleReaction(selectedSpot, 'want_to_go')}
+                      className={`flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold transition active:scale-95 ${
+                        wantActive
+                          ? 'border-[#8c6218] bg-[#9a6b26] text-white shadow-xs'
+                          : 'border-[#d4cab8] bg-[#faf7f0] text-[#1c1c1e] hover:border-[#9a6b26] hover:bg-white'
+                      }`}
+                    >
+                      <Bookmark className="h-4 w-4" />
+                      <span>行ってみたい！</span>
+                      <span className="rounded-full bg-black/10 px-1.5 py-0.2 font-mono text-[11px]">
+                        {selectedSpot.want_to_go_count}
+                      </span>
+                    </button>
+                  );
+                })()}
+              </div>
 
-            {/* 地点の魅力評価（景観・観光・地形地質・水質） */}
-            <div className="mt-2 flex flex-wrap gap-1.5">
-              {EVALUATION_TAGS.map(({ key, label, countField, Icon }) => {
-                const active = Boolean(myReactions[`${selectedSpot.id}:${key}`]);
-                const count = Number(selectedSpot[countField] ?? 0);
-                return (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => handleToggleReaction(selectedSpot, key)}
-                    className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold transition active:scale-95 ${
-                      active
-                        ? 'border-[#0f233c] bg-[#0f233c] text-[#faf7f0]'
-                        : 'border-[#d4cab8] bg-[#f4efe4] text-[#3b352c] hover:border-[#0f233c] hover:bg-white'
-                    }`}
-                  >
-                    <Icon className="h-3 w-3" />
-                    <span>{label}</span>
-                    <span className="font-mono text-[10px] opacity-85">{count}</span>
-                  </button>
-                );
-              })}
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {EVALUATION_TAGS.map(({ key, label, countField, Icon }) => {
+                  const active = Boolean(myReactions[`${selectedSpot.id}:${key}`]);
+                  const count = Number(selectedSpot[countField] ?? 0);
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => handleToggleReaction(selectedSpot, key)}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold transition active:scale-95 ${
+                        active
+                          ? 'border-[#0f233c] bg-[#0f233c] text-[#faf7f0]'
+                          : 'border-[#d4cab8] bg-[#f4efe4] text-[#3b352c] hover:border-[#0f233c] hover:bg-white'
+                      }`}
+                    >
+                      <Icon className="h-3 w-3" />
+                      <span>{label}</span>
+                      <span className="font-mono text-[10px] opacity-85">{count}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
+          )}
 
           {/* 最終更新日時・更新者・登録者ステータスバー */}
           <div className="mb-3 rounded-xl border border-[#dfd6c5] bg-[#f4efe4] px-3 py-2 text-[11px] text-[#4a443b]">
@@ -2325,53 +2639,193 @@ export default function SuimyakuMapPage() {
             </div>
           </div>
 
-          {/* 場所情報のインライン編集フォーム */}
+          {/* 場所情報＆ピンの位置調整フォーム */}
           {isEditingSpot ? (
             <form
               onSubmit={handleSaveEditSpot}
-              className="mb-4 space-y-2.5 rounded-xl border border-[#b7cde0] bg-[#e8f1f8]/50 p-3"
+              className="mb-4 space-y-3 rounded-2xl border-2 border-[#c53d43]/60 bg-[#fdfbf7] p-3.5 shadow-sm"
             >
-              <div className="text-xs font-bold text-[#0f233c]">場所情報の編集</div>
-              <input
-                type="text"
-                required
-                value={editName}
-                onChange={(e) => setEditName(e.target.value)}
-                className="w-full rounded-lg border border-[#cfc4b0] bg-white px-3 py-1.5 text-sm"
-              />
-              <select
-                value={editCategory}
-                onChange={(e) => setEditCategory(e.target.value)}
-                className="w-full rounded-lg border border-[#cfc4b0] bg-white px-3 py-1.5 text-sm"
-              >
-                {Object.entries(WATER_CATEGORIES).map(([k, v]) => (
-                  <option key={k} value={k}>
-                    水辺種別：{v.label}
-                  </option>
-                ))}
-              </select>
-              <textarea
-                value={editDesc}
-                onChange={(e) => setEditDesc(e.target.value)}
-                placeholder="現場の覚書"
-                rows={2}
-                className="w-full rounded-lg border border-[#cfc4b0] bg-white px-3 py-1.5 text-sm"
-              />
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 font-[family-name:var(--font-shippori)] text-sm font-extrabold text-[#0f233c]">
+                  <MapPin className="h-4 w-4 text-[#c53d43]" />
+                  <span>場所の位置と基本情報を調整</span>
+                </div>
+                {hasCoordChanged && (
+                  <button
+                    type="button"
+                    onClick={handleResetEditCoords}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#d4cab8] bg-white px-2 py-1 text-[10px] font-bold text-[#5c5346] hover:bg-[#f4efe4]"
+                  >
+                    <RotateCcw className="h-3 w-3" />
+                    元の位置に戻す
+                  </button>
+                )}
+              </div>
+
+              {/* 位置調整ガイド＆操作バー */}
+              <div className="rounded-xl border border-[#e5a9ac] bg-[#fdf2f2] p-2.5 text-[11px] text-[#7f1d1d]">
+                <p className="font-bold">
+                  地図上の赤いピンをドラッグするか、地図上をタップすると位置を移動できます。
+                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleSnapEditToCurrentLocation}
+                    disabled={isLocatingEditGps}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#0f233c] px-2.5 py-1.5 text-[11px] font-bold text-[#faf7f0] hover:bg-[#1a375c] disabled:opacity-60"
+                  >
+                    {isLocatingEditGps ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin text-[#7dd3fc]" />
+                    ) : (
+                      <LocateFixed className="h-3.5 w-3.5 text-[#7dd3fc]" />
+                    )}
+                    {isLocatingEditGps ? '現在地取得中...' : '現在地GPSに合わせる'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const lat = Number(editLat);
+                      const lng = Number(editLng);
+                      if (Number.isFinite(lat) && Number.isFinite(lng)) {
+                        mapRef.current?.flyTo({ center: [lng, lat], zoom: 16, duration: 600 });
+                        fetchEditSpotMetadata(lat, lng);
+                      }
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#cfc4b0] bg-white px-2.5 py-1.5 text-[11px] font-bold text-[#3b352c] hover:bg-[#f4efe4]"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    標高・地質を再取得
+                  </button>
+                </div>
+              </div>
+
+              {/* 緯度・経度の数値微調整 */}
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="mb-0.5 block text-[10px] font-bold text-[#5c5346]">
+                    北緯 (Latitude)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.000001"
+                    required
+                    value={editLat}
+                    onChange={(e) => setEditLat(e.target.value)}
+                    className="w-full rounded-lg border border-[#cfc4b0] bg-white px-2.5 py-1.5 font-mono text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="mb-0.5 block text-[10px] font-bold text-[#5c5346]">
+                    東経 (Longitude)
+                  </label>
+                  <input
+                    type="number"
+                    step="0.000001"
+                    required
+                    value={editLng}
+                    onChange={(e) => setEditLng(e.target.value)}
+                    className="w-full rounded-lg border border-[#cfc4b0] bg-white px-2.5 py-1.5 font-mono text-xs"
+                  />
+                </div>
+              </div>
+
+              {/* 移動先地点の標高・地質プレビュー */}
+              <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#dfd6c5] bg-[#f4efe4] px-3 py-2 text-[11px] text-[#3b352c]">
+                {isLoadingEditMeta ? (
+                  <span className="flex items-center gap-1.5 text-[#6b6254]">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0f233c]" />
+                    調整後の標高・地質を取得中...
+                  </span>
+                ) : (
+                  <>
+                    <span className="flex items-center gap-1 font-mono font-bold text-[#1b5e4b]">
+                      <Mountain className="h-3.5 w-3.5 text-[#1b5e4b]" />
+                      {editElevationInfo?.elevation_m !== null &&
+                      editElevationInfo?.elevation_m !== undefined
+                        ? `標高 ${editElevationInfo.elevation_m}m`
+                        : '標高 --'}
+                    </span>
+                    <span className="text-[#c5baa6]">|</span>
+                    <span className="flex items-center gap-1.5 font-medium text-[#7c5310]">
+                      {editGeologyInfo?.color && (
+                        <span
+                          className="inline-block h-2.5 w-2.5 rounded-full border border-[#7a6f5d]"
+                          style={{ backgroundColor: editGeologyInfo.color }}
+                        />
+                      )}
+                      {editGeologyInfo?.lithology_ja || '地質データ未取得'}
+                    </span>
+                  </>
+                )}
+              </div>
+
+              <div>
+                <label className="mb-0.5 block text-[10px] font-bold text-[#5c5346]">
+                  場所の名前
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="w-full rounded-lg border border-[#cfc4b0] bg-white px-3 py-1.5 text-sm"
+                />
+              </div>
+
+              <div>
+                <label className="mb-0.5 block text-[10px] font-bold text-[#5c5346]">
+                  水辺種別
+                </label>
+                <select
+                  value={editCategory}
+                  onChange={(e) => setEditCategory(e.target.value)}
+                  className="w-full rounded-lg border border-[#cfc4b0] bg-white px-3 py-1.5 text-sm"
+                >
+                  {Object.entries(WATER_CATEGORIES).map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {v.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-0.5 block text-[10px] font-bold text-[#5c5346]">
+                  現場の覚書
+                </label>
+                <textarea
+                  value={editDesc}
+                  onChange={(e) => setEditDesc(e.target.value)}
+                  placeholder="現場の覚書"
+                  rows={2}
+                  className="w-full rounded-lg border border-[#cfc4b0] bg-white px-3 py-1.5 text-sm"
+                />
+              </div>
+
+              {editError && (
+                <div className="rounded-lg border border-[#e5a9ac] bg-[#fdf2f2] px-3 py-2 text-xs text-[#8f1d22]">
+                  {editError}
+                </div>
+              )}
+
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={() => setIsEditingSpot(false)}
-                  className="flex-1 rounded-lg border border-[#d4cab8] bg-white py-1.5 text-xs font-bold text-[#5c5346]"
+                  onClick={() => {
+                    setIsEditingSpot(false);
+                    setEditError(null);
+                  }}
+                  className="flex-1 rounded-xl border border-[#d4cab8] bg-white py-2 text-xs font-bold text-[#5c5346]"
                 >
-                  戻る
+                  キャンセル
                 </button>
                 <button
                   type="submit"
                   disabled={isUpdatingSpot}
-                  className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-[#0f233c] py-1.5 text-xs font-bold text-[#faf7f0]"
+                  className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-[#c53d43] py-2 text-xs font-bold text-white shadow hover:bg-[#a32e33] disabled:opacity-50"
                 >
                   <Check className="h-3.5 w-3.5" />
-                  {isUpdatingSpot ? '更新中...' : '変更を保存'}
+                  {isUpdatingSpot ? '保存中...' : '位置と変更を保存'}
                 </button>
               </div>
             </form>
@@ -2383,7 +2837,7 @@ export default function SuimyakuMapPage() {
             )
           )}
 
-          {!showLogForm ? (
+          {!isEditingSpot && !showLogForm && (
             <>
               <button
                 type="button"
@@ -2453,7 +2907,9 @@ export default function SuimyakuMapPage() {
                 ))}
               </div>
             </>
-          ) : (
+          )}
+
+          {!isEditingSpot && showLogForm && (
             <form onSubmit={handleCreateLog} className="space-y-3.5 border-t border-[#e2d9c8] pt-3">
               <div>
                 <label className="mb-1.5 block text-xs font-bold text-[#3b352c]">
