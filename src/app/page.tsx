@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as maplibregl from 'maplibre-gl';
@@ -1014,15 +1014,15 @@ export default function SuimyakuMapPage() {
           {/* 和風落款ブランドプレート */}
           <div className="flex shrink-0 items-center gap-2.5 rounded-xl border border-[#d4cab8] bg-[#faf7f0]/95 px-3.5 py-2 shadow-md backdrop-blur">
             <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded border-2 border-[#c53d43] bg-[#fdfbf7] font-[family-name:var(--font-shippori)] text-xs leading-none font-extrabold tracking-tighter text-[#c53d43] shadow-2xs">
-              水脈
+              水
             </div>
             <div>
               <div className="flex items-baseline gap-1.5">
                 <span className="font-[family-name:var(--font-shippori)] text-base leading-tight font-extrabold tracking-wider text-[#0f233c]">
-                  みをづくし
+                  澪標
                 </span>
                 <span className="font-[family-name:var(--font-mono)] text-[9px] font-bold tracking-widest text-[#7a6f5d]">
-                  FIELD MAP
+                  Water Map
                 </span>
               </div>
               <div className="hidden text-[10px] leading-tight text-[#5c5346] sm:block">
