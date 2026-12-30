@@ -2094,7 +2094,7 @@ export default function SuimyakuMapPage() {
                     百選
                   </span>
                 </span>
-                <span className="font-bold text-[#7c5310]">名水百選（金枠特別印）</span>
+                <span className="font-bold text-[#7c5310]">名水百選</span>
               </div>
 
               <div className="grid grid-cols-2 gap-1 pt-0.5">
