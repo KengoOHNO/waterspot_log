@@ -13,7 +13,7 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "水辺ログ | 水を感じられる場所マップ",
+  title: "日本全国水辺マップ | 水を感じられる場所マップ",
   description:
     "湧水・沢・滝・川辺・用水路・水場など、水を感じられる場所を地形図・地質図とともに記録・共有するマップ",
 };
