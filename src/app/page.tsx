@@ -2169,6 +2169,16 @@ export default function SuimyakuMapPage() {
                   </div>
                 ))}
               </div>
+              <div className="border-t border-[#e2d9c8] pt-1 text-right text-[9px] text-[#7a6f5d]">
+                <a
+                  href="https://developer.yahoo.co.jp/sitemap/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="hover:underline"
+                >
+                  Web Services by Yahoo! JAPAN
+                </a>
+              </div>
             </div>
           )}
         </div>
@@ -2757,6 +2767,47 @@ export default function SuimyakuMapPage() {
                     標高・地質を再取得
                   </button>
                 </div>
+              </div>
+
+              {/* Googleマップで検索 ＆ 座標1行ペースト欄 */}
+              <div className="space-y-2 rounded-xl border border-[#b7cde0] bg-[#e8f1f8]/80 p-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-bold text-[#16325c]">
+                    Googleマップから座標を貼り付け
+                  </span>
+                  <a
+                    href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(
+                      `${selectedSpot.name} ${
+                        selectedSpot.description?.match(/No\.\d+／([^）)]+)/)?.[1] || ''
+                      }`.trim()
+                    )}`}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#16325c] px-2.5 py-1 text-[10px] font-bold text-white hover:bg-[#0f233c]"
+                  >
+                    Googleマップで開く ↗
+                  </a>
+                </div>
+                <input
+                  type="text"
+                  placeholder="例: 35.681236, 139.767125 を貼り付けで即移動"
+                  onChange={(e) => {
+                    const m = e.target.value.match(/(-?\d+(?:\.\d+)?)\s*[,，\s]\s*(-?\d+(?:\.\d+)?)/);
+                    if (m) {
+                      const lat = Number(Number(m[1]).toFixed(6));
+                      const lng = Number(Number(m[2]).toFixed(6));
+                      if (lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180) {
+                        setEditLat(String(lat));
+                        setEditLng(String(lng));
+                        setEditError(null);
+                        mapRef.current?.flyTo({ center: [lng, lat], zoom: 16, duration: 600 });
+                        fetchEditSpotMetadata(lat, lng);
+                        e.target.value = '';
+                      }
+                    }
+                  }}
+                  className="w-full rounded-lg border border-[#9dbad5] bg-white px-2.5 py-1.5 font-mono text-xs placeholder:text-[#7a8fa6] focus:border-[#0f233c] focus:outline-none"
+                />
               </div>
 
               {/* 緯度・経度の数値微調整 */}

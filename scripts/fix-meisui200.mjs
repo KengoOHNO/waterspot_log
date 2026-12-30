@@ -17,7 +17,6 @@ if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
   process.exit(1);
 }
 
-// 47都道府県の概算緯度経度範囲（別県の同名地名への誤爆防止用）
 const PREF_BOUNDS = {
   北海道: [41.3, 45.6, 139.3, 145.9],
   青森県: [40.2, 41.6, 139.4, 141.7],
@@ -288,7 +287,7 @@ const HEISEI_100 = [
 
 const MEISUI_200 = [...SHOWA_100, ...HEISEI_100];
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const UA = { 'User-Agent': 'SuimyakuFieldMapBot/1.0 (https://github.com/KengoOHNO/waterspot_log)' };
+const UA = { 'User-Agent': 'MiotukushiFieldMapBot/1.0 (https://github.com/KengoOHNO/waterspot_log)' };
 
 function normalizeTitle(str) {
   return str
@@ -299,9 +298,11 @@ function normalizeTitle(str) {
     .trim();
 }
 
-// 1. Wikipediaの「Category:名水百選」「Category:平成の名水百選」から現地座標を一括取得
-async function loadWikipediaCategoryCoords() {
-  const entries = [];
+// 1. Wikipediaのカテゴリ＋一覧記事リンクから現地座標を一括収集
+async function loadWikipediaPoolCoords() {
+  const map = new Map();
+
+  // (A) カテゴリメンバーから取得
   for (const cat of ['Category:名水百選', 'Category:平成の名水百選']) {
     let gcmcontinue = '';
     do {
@@ -318,10 +319,9 @@ async function loadWikipediaCategoryCoords() {
       const res = await fetch(url, { headers: UA });
       if (!res.ok) break;
       const data = await res.json();
-      const pages = Object.values(data?.query?.pages || {});
-      for (const p of pages) {
+      for (const p of Object.values(data?.query?.pages || {})) {
         if (Array.isArray(p.coordinates) && p.coordinates.length > 0) {
-          entries.push({
+          map.set(p.title, {
             title: p.title,
             norm: normalizeTitle(p.title),
             lat: Number(p.coordinates[0].lat.toFixed(6)),
@@ -332,10 +332,40 @@ async function loadWikipediaCategoryCoords() {
       gcmcontinue = data?.continue?.gcmcontinue || '';
     } while (gcmcontinue);
   }
-  return entries;
+
+  // (B) 「名水百選」「平成の名水百選」一覧ページのリンク先からも一括取得
+  let gplcontinue = '';
+  do {
+    const url = new URL('https://ja.wikipedia.org/w/api.php');
+    url.searchParams.set('action', 'query');
+    url.searchParams.set('format', 'json');
+    url.searchParams.set('titles', '名水百選|平成の名水百選');
+    url.searchParams.set('generator', 'links');
+    url.searchParams.set('gplnamespace', '0');
+    url.searchParams.set('gpllimit', '500');
+    url.searchParams.set('prop', 'coordinates');
+    if (gplcontinue) url.searchParams.set('gplcontinue', gplcontinue);
+
+    const res = await fetch(url, { headers: UA });
+    if (!res.ok) break;
+    const data = await res.json();
+    for (const p of Object.values(data?.query?.pages || {})) {
+      if (Array.isArray(p.coordinates) && p.coordinates.length > 0 && !map.has(p.title)) {
+        map.set(p.title, {
+          title: p.title,
+          norm: normalizeTitle(p.title),
+          lat: Number(p.coordinates[0].lat.toFixed(6)),
+          lng: Number(p.coordinates[0].lon.toFixed(6)),
+        });
+      }
+    }
+    gplcontinue = data?.continue?.gplcontinue || '';
+  } while (gplcontinue);
+
+  return Array.from(map.values());
 }
 
-// 2. Wikipedia検索APIで個別スポットの座標を取得
+// 2. Wikipedia個別検索（都道府県チェック付き）
 async function searchWikipediaCoords(name, area) {
   const pref = getPrefecture(area) || '';
   const clean = normalizeTitle(name);
@@ -355,8 +385,7 @@ async function searchWikipediaCoords(name, area) {
       const res = await fetch(url, { headers: UA });
       if (!res.ok) continue;
       const data = await res.json();
-      const pages = Object.values(data?.query?.pages || {});
-      for (const p of pages) {
+      for (const p of Object.values(data?.query?.pages || {})) {
         if (Array.isArray(p.coordinates) && p.coordinates.length > 0) {
           const lat = Number(p.coordinates[0].lat.toFixed(6));
           const lng = Number(p.coordinates[0].lon.toFixed(6));
@@ -366,12 +395,12 @@ async function searchWikipediaCoords(name, area) {
         }
       }
     } catch {}
-    await sleep(120);
+    await sleep(100);
   }
   return null;
 }
 
-// 3. OpenStreetMap Nominatim でスポット名検索（市役所などの行政庁舎は除外）
+// 3. OpenStreetMap Nominatim 施設検索（市役所・自治体境界は除外）
 async function searchNominatimCoords(name, area) {
   const pref = getPrefecture(area) || '';
   const clean = normalizeTitle(name);
@@ -386,8 +415,9 @@ async function searchNominatimCoords(name, area) {
       const list = await res.json();
       if (Array.isArray(list)) {
         for (const hit of list) {
-          // 自治体境界(administrative)や市役所(townhall)は除外
-          if (hit.type === 'administrative' || hit.type === 'townhall') continue;
+          if (hit.type === 'administrative' || hit.type === 'townhall' || hit.type === 'city') {
+            continue;
+          }
           const lat = Number(Number(hit.lat).toFixed(6));
           const lng = Number(Number(hit.lon).toFixed(6));
           if (isWithinPrefecture(lat, lng, area)) {
@@ -401,25 +431,28 @@ async function searchNominatimCoords(name, area) {
   return null;
 }
 
-async function resolveAccurateCoords(item, wikiCatEntries) {
+async function resolveAccurateCoords(item, wikiEntries) {
   const norm = normalizeTitle(item.name);
   const parts = norm.split('・').filter(Boolean);
 
-  // ① Wikipediaカテゴリ内の完全一致・部分一致（都道府県範囲チェック付き）
-  const catHit = wikiCatEntries.find((e) => {
-    if (!isWithinPrefecture(e.lat, e.lng, item.area)) return false;
-    if (e.norm === norm) return true;
-    return parts.some((p) => p.length >= 2 && (e.norm.includes(p) || p.includes(e.norm)));
-  });
-  if (catHit) {
-    return { lat: catHit.lat, lng: catHit.lng, source: `Wikipediaカテゴリ(${catHit.title})` };
+  const exactHit = wikiEntries.find(
+    (e) => isWithinPrefecture(e.lat, e.lng, item.area) && e.norm === norm
+  );
+  if (exactHit) {
+    return { lat: exactHit.lat, lng: exactHit.lng, source: `Wikipedia(${exactHit.title})` };
   }
 
-  // ② Wikipedia個別検索
+  const partialHit = wikiEntries.find((e) => {
+    if (!isWithinPrefecture(e.lat, e.lng, item.area)) return false;
+    return parts.some((p) => p.length >= 2 && (e.norm.includes(p) || p.includes(e.norm)));
+  });
+  if (partialHit) {
+    return { lat: partialHit.lat, lng: partialHit.lng, source: `Wikipedia(${partialHit.title})` };
+  }
+
   const wikiSearchHit = await searchWikipediaCoords(item.name, item.area);
   if (wikiSearchHit) return wikiSearchHit;
 
-  // ③ OpenStreetMap スポット検索
   const osmHit = await searchNominatimCoords(item.name, item.area);
   if (osmHit) return osmHit;
 
@@ -467,21 +500,19 @@ async function fetchElevationAndGeology(lat, lng) {
 }
 
 async function main() {
-  console.log('Wikipediaの名水百選カテゴリから現地座標を取得中...');
-  const wikiCatEntries = await loadWikipediaCategoryCoords();
-  console.log(`Wikipediaカテゴリから ${wikiCatEntries.length} 件の現地座標を取得しました。\n`);
+  console.log('Wikipediaの名水百選一覧・カテゴリから現地座標を取得中...');
+  const wikiEntries = await loadWikipediaPoolCoords();
+  console.log(`Wikipediaから ${wikiEntries.length} 件の現地座標プールを取得しました。\n`);
 
   let updated = 0;
-  let unresolved = 0;
+  let unresolved = [];
   let failed = 0;
 
-  for (let i = 0; i < MEISUI_200.length; i++) {
-    const item = MEISUI_200[i];
-    const coords = await resolveAccurateCoords(item, wikiCatEntries);
+  for (const item of MEISUI_200) {
+    const coords = await resolveAccurateCoords(item, wikiEntries);
 
     if (!coords) {
-      unresolved++;
-      console.warn(`[要確認・未一致] ${item.era} No.${item.no} ${item.name} (${item.area})`);
+      unresolved.push(`${item.era} No.${item.no} ${item.name} (${item.area})`);
       continue;
     }
 
@@ -516,16 +547,18 @@ async function main() {
     } else {
       updated++;
       console.log(
-        `[座標修正 ${updated}/200] ${item.name} -> (${coords.lat}, ${coords.lng}) [${coords.source}] 標高:${meta.elevation_m ?? '--'}m`
+        `[修正完了 ${updated}/200] ${item.name} -> (${coords.lat}, ${coords.lng}) [${coords.source}]`
       );
     }
 
-    await sleep(100);
+    await sleep(80);
   }
 
-  console.log(
-    `\n完了！ 正確な現地座標へ更新: ${updated}件 / 候補なし(市役所誤爆防止のため保留): ${unresolved}件 / エラー: ${failed}件`
-  );
+  console.log(`\n完了！ 正確な座標へ修正: ${updated}件 / 未一致(手動調整可): ${unresolved.length}件 / エラー: ${failed}件`);
+  if (unresolved.length > 0) {
+    console.log('\n--- 未一致リスト（アプリ画面の「位置・情報を調整 / 削除」からドラッグ調整できます） ---');
+    unresolved.forEach((u) => console.log('・' + u));
+  }
 }
 
 main();
