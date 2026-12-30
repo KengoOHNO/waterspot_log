@@ -546,8 +546,9 @@ export default function SuimyakuMapPage() {
   const editPreviewMarkerRef = useRef<maplibregl.Marker | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
 
-  // 認証ステート
+  // 認証・管理者権限ステート
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
   const [authEmail, setAuthEmail] = useState('');
@@ -578,7 +579,7 @@ export default function SuimyakuMapPage() {
   const [rankingTab, setRankingTab] = useState<RankingTab>('total');
   const [showLegend, setShowLegend] = useState(true);
 
-  // スポット情報＆位置調整編集＆削除用ステート
+  // スポット情報＆位置調整編集＆削除用ステート（管理者限定）
   const [isEditingSpot, setIsEditingSpot] = useState(false);
   const [editName, setEditName] = useState('');
   const [editCategory, setEditCategory] = useState('spring');
@@ -666,6 +667,24 @@ export default function SuimyakuMapPage() {
       subscription.unsubscribe();
     };
   }, []);
+
+  // ログインユーザーが管理者かどうかをDB側関数で判定
+  useEffect(() => {
+    if (!currentUser) {
+      setIsAdmin(false);
+      setIsEditingSpot(false);
+      return;
+    }
+
+    supabase.rpc('is_admin').then(({ data, error }) => {
+      if (!error && data === true) {
+        setIsAdmin(true);
+      } else {
+        setIsAdmin(false);
+        setIsEditingSpot(false);
+      }
+    });
+  }, [currentUser]);
 
   // スポット一覧取得
   const fetchSpots = useCallback(async () => {
@@ -1070,18 +1089,18 @@ export default function SuimyakuMapPage() {
     setShowVectorOverlay(next);
   };
 
-  // 地図クリックイベント（新規登録モード ＆ 登録済み位置調整モードの両対応）
+  // 地図クリックイベント（新規登録モード ＆ 管理者用位置調整モードの両対応）
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
-    const isPositionPicking = isAddingSpot || (isEditingSpot && Boolean(selectedSpot));
+    const isPositionPicking = isAddingSpot || (isAdmin && isEditingSpot && Boolean(selectedSpot));
 
     const handleClick = (e: maplibregl.MapMouseEvent) => {
       const lat = Number(e.lngLat.lat.toFixed(6));
       const lng = Number(e.lngLat.lng.toFixed(6));
 
-      if (isEditingSpot && selectedSpot) {
+      if (isAdmin && isEditingSpot && selectedSpot) {
         setEditLat(String(lat));
         setEditLng(String(lng));
         setEditError(null);
@@ -1103,14 +1122,14 @@ export default function SuimyakuMapPage() {
     return () => {
       map.off('click', handleClick);
     };
-  }, [isAddingSpot, isEditingSpot, selectedSpot, fetchSpotMetadata, fetchEditSpotMetadata]);
+  }, [isAddingSpot, isAdmin, isEditingSpot, selectedSpot, fetchSpotMetadata, fetchEditSpotMetadata]);
 
-  // 編集中プレビューマーカー（ドラッグ可能）の同期
+  // 編集中プレビューマーカー（ドラッグ可能）の同期（管理者のみ）
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
 
-    if (!isEditingSpot || !selectedSpot) {
+    if (!isAdmin || !isEditingSpot || !selectedSpot) {
       if (editPreviewMarkerRef.current) {
         editPreviewMarkerRef.current.remove();
         editPreviewMarkerRef.current = null;
@@ -1155,7 +1174,7 @@ export default function SuimyakuMapPage() {
     } else {
       editPreviewMarkerRef.current.setLngLat([lng, lat]);
     }
-  }, [isEditingSpot, selectedSpot, editLat, editLng, fetchEditSpotMetadata]);
+  }, [isAdmin, isEditingSpot, selectedSpot, editLat, editLng, fetchEditSpotMetadata]);
 
   // カテゴリ＋名水百選フィルタ適用済みスポット一覧
   const meisuiCount = spots.filter((s) => getMeisuiEra(s.description) !== null).length;
@@ -1204,7 +1223,7 @@ export default function SuimyakuMapPage() {
     markersRef.current = [];
 
     filteredSpots.forEach((spot) => {
-      const isBeingEdited = isEditingSpot && selectedSpot?.id === spot.id;
+      const isBeingEdited = isAdmin && isEditingSpot && selectedSpot?.id === spot.id;
       const el = createSpotMarkerElement(spot, isBeingEdited);
 
       const marker = new maplibregl.Marker({
@@ -1216,7 +1235,7 @@ export default function SuimyakuMapPage() {
 
       el.addEventListener('click', (e) => {
         e.stopPropagation();
-        if (isEditingSpot && selectedSpot && selectedSpot.id !== spot.id) {
+        if (isAdmin && isEditingSpot && selectedSpot && selectedSpot.id !== spot.id) {
           return;
         }
         setSelectedSpot(spot);
@@ -1229,7 +1248,7 @@ export default function SuimyakuMapPage() {
 
       markersRef.current.push(marker);
     });
-  }, [filteredSpots, fetchLogs, isEditingSpot, selectedSpot]);
+  }, [filteredSpots, fetchLogs, isAdmin, isEditingSpot, selectedSpot]);
 
   // ストップウォッチ計測処理
   useEffect(() => {
@@ -1315,9 +1334,9 @@ export default function SuimyakuMapPage() {
     );
   };
 
-  // 編集中のスポット位置を現在地GPSに合わせる
+  // 編集中のスポット位置を現在地GPSに合わせる（管理者のみ）
   const handleSnapEditToCurrentLocation = () => {
-    if (isLocatingEditGps) return;
+    if (!isAdmin || isLocatingEditGps) return;
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       setEditError('お使いのブラウザはGPS位置情報に対応していません。');
       return;
@@ -1422,6 +1441,7 @@ export default function SuimyakuMapPage() {
 
   const handleLogout = async () => {
     await supabase.auth.signOut();
+    setIsAdmin(false);
     setIsAddingSpot(false);
     setShowLogForm(false);
     setIsEditingSpot(false);
@@ -1478,10 +1498,9 @@ export default function SuimyakuMapPage() {
     }
   };
 
-  // スポット基本情報＆位置の編集開始
+  // スポット基本情報＆位置の編集開始（管理者限定）
   const handleStartEditSpot = () => {
-    if (!selectedSpot) return;
-    if (!requireLogin('場所情報や位置を調整するにはログインが必要です。')) return;
+    if (!selectedSpot || !isAdmin) return;
     setEditName(selectedSpot.name);
     setEditCategory(normalizeCategoryKey(selectedSpot.topography_type));
     setEditDesc(selectedSpot.description || '');
@@ -1505,7 +1524,7 @@ export default function SuimyakuMapPage() {
 
   // スポットの位置を編集前の元座標へリセット
   const handleResetEditCoords = () => {
-    if (!selectedSpot) return;
+    if (!selectedSpot || !isAdmin) return;
     setEditLat(String(selectedSpot.lat));
     setEditLng(String(selectedSpot.lng));
     setEditElevationInfo({
@@ -1526,11 +1545,10 @@ export default function SuimyakuMapPage() {
     });
   };
 
-  // スポット基本情報＆調整済み位置の保存
+  // スポット基本情報＆調整済み位置の保存（管理者限定）
   const handleSaveEditSpot = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedSpot || isUpdatingSpot) return;
-    if (!requireLogin('場所情報を保存するにはログインが必要です。')) return;
+    if (!selectedSpot || !isAdmin || isUpdatingSpot) return;
 
     if (!editName.trim()) {
       setEditError('場所の名前を入力してください。');
@@ -1588,10 +1606,9 @@ export default function SuimyakuMapPage() {
     }
   };
 
-  // スポット自体の削除実行
+  // スポット自体の削除実行（管理者限定）
   const handleDeleteSpot = async () => {
-    if (!selectedSpot || isDeletingSpot) return;
-    if (!requireLogin('スポットを削除するにはログインが必要です。')) return;
+    if (!selectedSpot || !isAdmin || isDeletingSpot) return;
 
     const meisuiEra = getMeisuiEra(selectedSpot.description);
     const confirmMsg = meisuiEra
@@ -1624,10 +1641,9 @@ export default function SuimyakuMapPage() {
     }
   };
 
-  // 観測帳の個別記録削除
+  // 観測帳の個別記録削除（管理者限定）
   const handleDeleteLog = async (logId: string) => {
-    if (!selectedSpot || deletingLogId) return;
-    if (!requireLogin('観測記録を削除するにはログインが必要です。')) return;
+    if (!selectedSpot || !isAdmin || deletingLogId) return;
 
     if (!window.confirm('この観測記録を削除しますか？')) return;
 
@@ -1928,6 +1944,11 @@ export default function SuimyakuMapPage() {
             <div className="flex shrink-0 items-center gap-1.5 rounded-xl border border-[#0f233c] bg-[#0f233c] px-3 py-2 text-xs font-medium text-[#faf7f0] shadow-md">
               <UserIcon className="h-3.5 w-3.5 text-[#e6b422]" />
               <span>{getUserDisplayName(currentUser)}</span>
+              {isAdmin && (
+                <span className="rounded bg-[#c53d43] px-1.5 py-0.2 text-[9px] font-bold text-white">
+                  管理
+                </span>
+              )}
               <button
                 type="button"
                 onClick={handleLogout}
@@ -2169,6 +2190,7 @@ export default function SuimyakuMapPage() {
                   </div>
                 ))}
               </div>
+
               <div className="border-t border-[#e2d9c8] pt-1 text-right text-[9px] text-[#7a6f5d]">
                 <a
                   href="https://developer.yahoo.co.jp/sitemap/"
@@ -2533,7 +2555,7 @@ export default function SuimyakuMapPage() {
         </div>
       )}
 
-      {/* スポット詳細 ＆ 1クリック評価札 ＆ 位置調整・削除 ＆ クイック記録パネル */}
+      {/* スポット詳細 ＆ 1クリック評価札 ＆ 管理者専用位置調整・削除 ＆ クイック記録パネル */}
       {selectedSpot && (
         <div className="absolute right-0 bottom-0 left-0 z-20 mx-auto max-h-[86vh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-[#d4cab8] bg-[#faf7f0] p-5 shadow-2xl md:right-4 md:bottom-4 md:left-auto md:rounded-2xl">
           <div className="mb-2 flex items-start justify-between">
@@ -2580,7 +2602,7 @@ export default function SuimyakuMapPage() {
                 <h2 className="font-[family-name:var(--font-shippori)] text-xl font-extrabold tracking-wide text-[#0f233c]">
                   {selectedSpot.name}
                 </h2>
-                {!isEditingSpot && (
+                {isAdmin && !isEditingSpot && (
                   <button
                     type="button"
                     onClick={handleStartEditSpot}
@@ -2709,8 +2731,8 @@ export default function SuimyakuMapPage() {
             </div>
           </div>
 
-          {/* 場所情報＆ピンの位置調整・削除フォーム */}
-          {isEditingSpot ? (
+          {/* 場所情報＆ピンの位置調整・削除フォーム（管理者限定） */}
+          {isAdmin && isEditingSpot ? (
             <form
               onSubmit={handleSaveEditSpot}
               className="mb-4 space-y-3 rounded-2xl border-2 border-[#c53d43]/60 bg-[#fdfbf7] p-3.5 shadow-sm"
@@ -2994,15 +3016,17 @@ export default function SuimyakuMapPage() {
                         <span className="font-mono text-[11px] text-[#7a6f5d]">
                           {formatDateTime(log.observed_at)}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => handleDeleteLog(log.id)}
-                          disabled={deletingLogId === log.id}
-                          title="この観測記録を削除"
-                          className="rounded p-1 text-[#9a8f7e] transition hover:bg-[#fdf2f2] hover:text-[#c53d43] disabled:opacity-40"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteLog(log.id)}
+                            disabled={deletingLogId === log.id}
+                            title="この観測記録を削除"
+                            className="rounded p-1 text-[#9a8f7e] transition hover:bg-[#fdf2f2] hover:text-[#c53d43] disabled:opacity-40"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                     {log.author_name && (
