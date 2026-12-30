@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as maplibregl from 'maplibre-gl';
@@ -1946,7 +1946,7 @@ export default function SuimyakuMapPage() {
               <span>{getUserDisplayName(currentUser)}</span>
               {isAdmin && (
                 <span className="rounded bg-[#c53d43] px-1.5 py-0.2 text-[9px] font-bold text-white">
-                  管理
+                  管理人
                 </span>
               )}
               <button
