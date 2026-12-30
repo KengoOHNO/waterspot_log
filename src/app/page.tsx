@@ -1000,7 +1000,7 @@ export default function WaterSpotMapPage() {
           <div className="flex shrink-0 items-center gap-2 rounded-xl bg-white/95 px-3 py-2 shadow-md backdrop-blur">
             <Droplets className="h-5 w-5 text-blue-600" />
             <div>
-              <div className="text-sm leading-tight font-bold tracking-tight">水辺ログ</div>
+              <div className="text-sm leading-tight font-bold tracking-tight">日本全国水辺マップ</div>
               <div className="hidden text-[10px] leading-tight text-slate-500 sm:block">
                 水を感じる場所マップ
               </div>
