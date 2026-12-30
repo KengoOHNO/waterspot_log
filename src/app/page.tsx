@@ -7,7 +7,6 @@ import type { User } from '@supabase/supabase-js';
 import { supabase } from '@/lib/supabase';
 import DischargeChart from '@/components/DischargeChart';
 import {
-  Droplets,
   Plus,
   Timer,
   Layers,
@@ -29,6 +28,7 @@ import {
   SlidersHorizontal,
   LocateFixed,
   Navigation,
+  Sparkles,
 } from 'lucide-react';
 
 type SpringSpot = {
@@ -96,38 +96,38 @@ const WATER_CATEGORIES: Record<
   spring: {
     label: '湧水・自噴水',
     shortLabel: '湧水',
-    badgeClass: 'bg-blue-50 text-blue-700 border-blue-200',
-    defaultPinColor: '#2563eb',
+    badgeClass: 'bg-[#e8f1f8] text-[#16325c] border-[#b7cde0]',
+    defaultPinColor: '#16325c',
   },
   stream_waterfall: {
     label: '沢・滝',
     shortLabel: '沢・滝',
-    badgeClass: 'bg-cyan-50 text-cyan-800 border-cyan-200',
-    defaultPinColor: '#0891b2',
+    badgeClass: 'bg-[#e6f4f6] text-[#005f73] border-[#b2d8df]',
+    defaultPinColor: '#007791',
   },
   riverside: {
-    label: '川辺・親水空間',
+    label: '川辺・親水',
     shortLabel: '川辺',
-    badgeClass: 'bg-teal-50 text-teal-800 border-teal-200',
-    defaultPinColor: '#0d9488',
+    badgeClass: 'bg-[#e7f3ef] text-[#1b5e4b] border-[#b4d6cb]',
+    defaultPinColor: '#1e6f5c',
   },
   canal: {
-    label: '水路・用水路',
+    label: '水路・用水',
     shortLabel: '水路',
-    badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
-    defaultPinColor: '#4f46e5',
+    badgeClass: 'bg-[#ecebf6] text-[#2e2d6b] border-[#c5c2e2]',
+    defaultPinColor: '#3a3880',
   },
   water_station: {
-    label: '登山・街の水場',
+    label: '山・街の水場',
     shortLabel: '水場',
-    badgeClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
-    defaultPinColor: '#059669',
+    badgeClass: 'bg-[#eef3e6] text-[#3a5a28] border-[#c4d4b2]',
+    defaultPinColor: '#486b32',
   },
   other: {
     label: 'その他の水辺',
     shortLabel: 'その他',
-    badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
-    defaultPinColor: '#475569',
+    badgeClass: 'bg-[#f0ede6] text-[#4a463f] border-[#d3cbbd]',
+    defaultPinColor: '#5c574f',
   },
 };
 
@@ -141,7 +141,7 @@ const LEGACY_CATEGORY_MAP: Record<string, string> = {
 const LEGACY_CATEGORY_LABELS: Record<string, string> = {
   cliff: '湧水・自噴水（崖線）',
   yatsu: '湧水・自噴水（谷津）',
-  mountain: '登山・街の水場',
+  mountain: '山・街の水場',
   fan: '湧水・自噴水（扇状地）',
 };
 
@@ -158,11 +158,19 @@ function getCategoryMeta(raw: string | null | undefined) {
   return { key, ...base, label };
 }
 
+function getMeisuiEra(description: string | null): '昭和の名水百選' | '平成の名水百選' | null {
+  if (!description) return null;
+  if (description.includes('昭和の名水百選')) return '昭和の名水百選';
+  if (description.includes('平成の名水百選')) return '平成の名水百選';
+  if (description.includes('名水百選')) return '昭和の名水百選';
+  return null;
+}
+
 const STATUS_META: Record<string, { label: string; color: string }> = {
-  abundant: { label: '豊富・勢いあり', color: '#2563eb' },
-  steady: { label: '心地よい流れ', color: '#06b6d4' },
-  trickle: { label: 'ちょろちょろ', color: '#eab308' },
-  dry: { label: '渇水・わずか', color: '#ef4444' },
+  abundant: { label: '豊富・勢いあり', color: '#16325c' },
+  steady: { label: '心地よい流れ', color: '#007791' },
+  trickle: { label: 'ちょろちょろ', color: '#c48a1a' },
+  dry: { label: '渇水・わずか', color: '#c53d43' },
 };
 
 const VECTOR_OVERLAY_IDS = [
@@ -218,10 +226,10 @@ function getUserDisplayName(user: User | null): string {
   const metaName = user.user_metadata?.display_name;
   if (typeof metaName === 'string' && metaName.trim()) return metaName.trim();
   if (user.email) return user.email.split('@')[0];
-  return 'ユーザー';
+  return '旅人';
 }
 
-export default function WaterSpotMapPage() {
+export default function SuimyakuMapPage() {
   const mapContainer = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<maplibregl.Map | null>(null);
   const geolocateControlRef = useRef<maplibregl.GeolocateControl | null>(null);
@@ -247,6 +255,7 @@ export default function WaterSpotMapPage() {
   // スポット・履歴・フィルタステート
   const [spots, setSpots] = useState<SpringSpot[]>([]);
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [onlyMeisui, setOnlyMeisui] = useState<boolean>(false);
   const [selectedSpot, setSelectedSpot] = useState<SpringSpot | null>(null);
   const [spotLogs, setSpotLogs] = useState<DischargeLog[]>([]);
   const [showRecentUpdates, setShowRecentUpdates] = useState(false);
@@ -262,7 +271,7 @@ export default function WaterSpotMapPage() {
   const [baseMap, setBaseMap] = useState<'pale' | 'photo'>('pale');
   const [showHillshade, setShowHillshade] = useState(true);
   const [showVectorOverlay, setShowVectorOverlay] = useState(true);
-  const [geologyOpacity, setGeologyOpacity] = useState(0.5);
+  const [geologyOpacity, setGeologyOpacity] = useState(0.45);
 
   // 新規スポット登録・地質＆標高自動取得用ステート
   const [isAddingSpot, setIsAddingSpot] = useState(false);
@@ -377,7 +386,7 @@ export default function WaterSpotMapPage() {
     }
   }, []);
 
-  // 地図の初期化（GeolocateControl によるGPS追従を含む）
+  // 地図の初期化（日本列島全体も見渡しやすい初期ズーム）
   useEffect(() => {
     if (!mapContainer.current || mapRef.current) return;
 
@@ -385,8 +394,8 @@ export default function WaterSpotMapPage() {
 
     const map = new maplibregl.Map({
       container: mapContainer.current,
-      center: [139.4735, 35.6946],
-      zoom: 13,
+      center: [138.2529, 36.2048],
+      zoom: 5.5,
       style: {
         version: 8,
         glyphs: 'https://gsi-cyberjapan.github.io/optimal_bvmap/glyphs/{fontstack}/{range}.pbf',
@@ -442,7 +451,7 @@ export default function WaterSpotMapPage() {
             id: 'gsj-geology',
             type: 'raster',
             source: 'gsj_geology',
-            paint: { 'raster-opacity': 0.5 },
+            paint: { 'raster-opacity': 0.45 },
           },
           {
             id: 'gsi-hillshade',
@@ -521,7 +530,6 @@ export default function WaterSpotMapPage() {
 
     map.addControl(new maplibregl.NavigationControl(), 'top-right');
 
-    // 現在地GPSトラッキング＆進行方向コントロールを追加
     const geolocate = new maplibregl.GeolocateControl({
       positionOptions: {
         enableHighAccuracy: true,
@@ -532,6 +540,7 @@ export default function WaterSpotMapPage() {
     });
 
     geolocate.on('geolocate', (pos) => {
+      if (!pos?.coords) return;
       setUserLocation({
         lat: Number(pos.coords.latitude.toFixed(6)),
         lng: Number(pos.coords.longitude.toFixed(6)),
@@ -625,11 +634,15 @@ export default function WaterSpotMapPage() {
     };
   }, [isAddingSpot, fetchSpotMetadata]);
 
-  // カテゴリフィルタ適用済みスポット一覧
-  const filteredSpots =
-    categoryFilter === 'all'
-      ? spots
-      : spots.filter((s) => normalizeCategoryKey(s.topography_type) === categoryFilter);
+  // カテゴリ＋名水百選フィルタ適用済みスポット一覧
+  const meisuiCount = spots.filter((s) => getMeisuiEra(s.description) !== null).length;
+  const filteredSpots = spots.filter((s) => {
+    if (onlyMeisui && getMeisuiEra(s.description) === null) return false;
+    if (categoryFilter !== 'all' && normalizeCategoryKey(s.topography_type) !== categoryFilter) {
+      return false;
+    }
+    return true;
+  });
 
   // マーカーの描画更新
   useEffect(() => {
@@ -641,18 +654,21 @@ export default function WaterSpotMapPage() {
 
     filteredSpots.forEach((spot) => {
       const catMeta = getCategoryMeta(spot.topography_type);
+      const meisui = getMeisuiEra(spot.description);
       const color = spot.latest_flow_status
         ? STATUS_META[spot.latest_flow_status]?.color || catMeta.defaultPinColor
-        : catMeta.defaultPinColor;
+        : meisui
+          ? '#9a6b26'
+          : catMeta.defaultPinColor;
 
       const marker = new maplibregl.Marker({ color })
         .setLngLat([spot.lng, spot.lat])
         .addTo(map);
 
       const el = marker.getElement();
-      el.title = `[${catMeta.shortLabel}] ${spot.name}（最終更新: ${formatRelativeTime(spot.updated_at)}）`;
+      el.title = `${meisui ? `【${meisui}】` : ''}[${catMeta.shortLabel}] ${spot.name}`;
       if (isRecentlyUpdated(spot.updated_at)) {
-        el.style.filter = 'drop-shadow(0 0 6px rgba(16, 185, 129, 0.9))';
+        el.style.filter = 'drop-shadow(0 0 6px rgba(197, 61, 67, 0.85))';
       }
 
       el.addEventListener('click', (e) => {
@@ -706,12 +722,9 @@ export default function WaterSpotMapPage() {
     setSelectedSpot(null);
     setShowRecentUpdates(false);
 
-    // MapLibreの青い現在地追従も同時に有効化
     try {
       geolocateControlRef.current?.trigger();
-    } catch {
-      // trigger失敗時は下のgetCurrentPositionのみで座標取得
-    }
+    } catch {}
 
     navigator.geolocation.getCurrentPosition(
       (pos) => {
@@ -764,7 +777,7 @@ export default function WaterSpotMapPage() {
     try {
       if (authMode === 'signup') {
         if (!authDisplayName.trim()) {
-          setAuthError('表示名（ニックネーム）を入力してください。');
+          setAuthError('表示名（記録者名）を入力してください。');
           setIsAuthLoading(false);
           return;
         }
@@ -981,28 +994,39 @@ export default function WaterSpotMapPage() {
     fetchLogs(spot.id);
     mapRef.current?.flyTo({
       center: [spot.lng, spot.lat],
-      zoom: 15,
+      zoom: 14,
       duration: 900,
     });
   };
 
   const selectedCatMeta = selectedSpot ? getCategoryMeta(selectedSpot.topography_type) : null;
+  const selectedMeisuiEra = selectedSpot ? getMeisuiEra(selectedSpot.description) : null;
 
   return (
-    <div className="relative h-screen w-screen overflow-hidden bg-slate-100 text-slate-800">
+    <div className="relative h-screen w-screen overflow-hidden bg-[#f4efe4] text-[#1c1c1e]">
       {/* 全画面マップ */}
       <div ref={mapContainer} className="h-full w-full" />
 
-      {/* 上部ツールバー（スマホでの横スクロール対応） */}
+      {/* 上部和モダンツールバー */}
       <div className="absolute top-3 left-3 z-10 flex max-w-[calc(100vw-4.2rem)] flex-col gap-2">
-        {/* 1段目：ブランド・現在地登録・地図レイヤー・ログイン */}
+        {/* 1段目：落款ロゴ・現在地登録・地図レイヤー・ログイン */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
-          <div className="flex shrink-0 items-center gap-2 rounded-xl bg-white/95 px-3 py-2 shadow-md backdrop-blur">
-            <Droplets className="h-5 w-5 text-blue-600" />
+          {/* 和風落款ブランドプレート */}
+          <div className="flex shrink-0 items-center gap-2.5 rounded-xl border border-[#d4cab8] bg-[#faf7f0]/95 px-3.5 py-2 shadow-md backdrop-blur">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded border-2 border-[#c53d43] bg-[#fdfbf7] font-[family-name:var(--font-shippori)] text-xs leading-none font-extrabold tracking-tighter text-[#c53d43] shadow-2xs">
+              水脈
+            </div>
             <div>
-              <div className="text-sm leading-tight font-bold tracking-tight">日本全国水辺マップ</div>
-              <div className="hidden text-[10px] leading-tight text-slate-500 sm:block">
-                水を感じる場所マップ
+              <div className="flex items-baseline gap-1.5">
+                <span className="font-[family-name:var(--font-shippori)] text-base leading-tight font-extrabold tracking-wider text-[#0f233c]">
+                  水脈図
+                </span>
+                <span className="font-[family-name:var(--font-mono)] text-[9px] font-bold tracking-widest text-[#7a6f5d]">
+                  SUIMYAKU
+                </span>
+              </div>
+              <div className="hidden text-[10px] leading-tight text-[#5c5346] sm:block">
+                日本全国・水と地形のフィールドマップ
               </div>
             </div>
           </div>
@@ -1012,14 +1036,14 @@ export default function WaterSpotMapPage() {
             type="button"
             onClick={handleRegisterAtCurrentLocation}
             disabled={isLocatingGps}
-            className="flex shrink-0 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2.5 text-xs font-bold text-white shadow-md transition hover:bg-emerald-700 active:bg-emerald-800 disabled:opacity-60"
+            className="flex shrink-0 items-center gap-1.5 rounded-xl border border-[#0b1a2e] bg-[#0f233c] px-3.5 py-2.5 text-xs font-bold text-[#faf7f0] shadow-md transition hover:bg-[#1a375c] active:bg-[#091526] disabled:opacity-60"
           >
             {isLocatingGps ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
+              <Loader2 className="h-4 w-4 animate-spin text-[#7dd3fc]" />
             ) : (
-              <LocateFixed className="h-4 w-4" />
+              <LocateFixed className="h-4 w-4 text-[#7dd3fc]" />
             )}
-            {isLocatingGps ? '現在地取得中...' : '現在地に登録'}
+            {isLocatingGps ? '現在地測位中...' : '現在地に記す'}
           </button>
 
           {/* 地図タップで水辺追加 */}
@@ -1037,25 +1061,25 @@ export default function WaterSpotMapPage() {
               setSelectedSpot(null);
               setShowRecentUpdates(false);
             }}
-            className={`flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-bold shadow-md transition ${
+            className={`flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-bold shadow-md transition ${
               isAddingSpot
-                ? 'bg-amber-600 text-white'
-                : 'bg-white/95 text-slate-800 hover:bg-white'
+                ? 'border-[#a32e33] bg-[#c53d43] text-white'
+                : 'border-[#d4cab8] bg-[#faf7f0]/95 text-[#1c1c1e] hover:bg-white'
             }`}
           >
             <Plus className="h-4 w-4" />
-            {isAddingSpot ? '地図タップ待機中' : '地図から追加'}
+            {isAddingSpot ? '地図をタップして指定' : '地図から記す'}
           </button>
 
           {/* ベース地図切替 */}
-          <div className="flex shrink-0 rounded-xl bg-white/95 p-1 shadow-md backdrop-blur">
+          <div className="flex shrink-0 rounded-xl border border-[#d4cab8] bg-[#faf7f0]/95 p-1 shadow-md backdrop-blur">
             <button
               type="button"
               onClick={() => switchBaseMap('pale')}
-              className={`rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+              className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
                 baseMap === 'pale'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-700 hover:bg-slate-100'
+                  ? 'bg-[#16325c] text-[#faf7f0]'
+                  : 'text-[#4a443b] hover:bg-[#ede7da]'
               }`}
             >
               淡色地図
@@ -1063,10 +1087,10 @@ export default function WaterSpotMapPage() {
             <button
               type="button"
               onClick={() => switchBaseMap('photo')}
-              className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
+              className={`flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
                 baseMap === 'photo'
-                  ? 'bg-blue-600 text-white'
-                  : 'text-slate-700 hover:bg-slate-100'
+                  ? 'bg-[#16325c] text-[#faf7f0]'
+                  : 'text-[#4a443b] hover:bg-[#ede7da]'
               }`}
             >
               <Satellite className="h-3.5 w-3.5" />
@@ -1075,9 +1099,9 @@ export default function WaterSpotMapPage() {
           </div>
 
           {/* 地質図透過度スライダー */}
-          <div className="flex shrink-0 items-center gap-2 rounded-xl bg-white/95 px-3 py-2 text-xs shadow-md backdrop-blur">
-            <MapIcon className="h-4 w-4 shrink-0 text-amber-600" />
-            <label htmlFor="geology-opacity" className="font-medium whitespace-nowrap text-slate-700">
+          <div className="flex shrink-0 items-center gap-2 rounded-xl border border-[#d4cab8] bg-[#faf7f0]/95 px-3 py-2 text-xs shadow-md backdrop-blur">
+            <MapIcon className="h-4 w-4 shrink-0 text-[#9a6b26]" />
+            <label htmlFor="geology-opacity" className="font-bold whitespace-nowrap text-[#3b352c]">
               地質図
             </label>
             <input
@@ -1088,9 +1112,9 @@ export default function WaterSpotMapPage() {
               step={0.05}
               value={geologyOpacity}
               onChange={(e) => handleGeologyOpacityChange(Number(e.target.value))}
-              className="h-1.5 w-16 cursor-pointer accent-amber-600 sm:w-20"
+              className="h-1.5 w-16 cursor-pointer accent-[#9a6b26] sm:w-20"
             />
-            <span className="w-8 text-right font-mono text-[11px] text-slate-500">
+            <span className="w-8 text-right font-mono text-[11px] text-[#6b6254]">
               {Math.round(geologyOpacity * 100)}%
             </span>
           </div>
@@ -1099,8 +1123,10 @@ export default function WaterSpotMapPage() {
           <button
             type="button"
             onClick={toggleHillshade}
-            className={`flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium shadow-md transition ${
-              showHillshade ? 'bg-slate-800 text-white' : 'bg-white/95 text-slate-700'
+            className={`flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-bold shadow-md transition ${
+              showHillshade
+                ? 'border-[#2c2a27] bg-[#2c2a27] text-[#faf7f0]'
+                : 'border-[#d4cab8] bg-[#faf7f0]/95 text-[#3b352c]'
             }`}
           >
             <Layers className="h-3.5 w-3.5" />
@@ -1111,8 +1137,10 @@ export default function WaterSpotMapPage() {
           <button
             type="button"
             onClick={toggleVectorOverlay}
-            className={`flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium shadow-md transition ${
-              showVectorOverlay ? 'bg-indigo-700 text-white' : 'bg-white/95 text-slate-700'
+            className={`flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-bold shadow-md transition ${
+              showVectorOverlay
+                ? 'border-[#005f73] bg-[#005f73] text-[#faf7f0]'
+                : 'border-[#d4cab8] bg-[#faf7f0]/95 text-[#3b352c]'
             }`}
           >
             <TrainFront className="h-3.5 w-3.5" />
@@ -1126,24 +1154,26 @@ export default function WaterSpotMapPage() {
               setShowRecentUpdates(!showRecentUpdates);
               setSelectedSpot(null);
             }}
-            className={`flex shrink-0 items-center gap-1.5 rounded-xl px-3 py-2.5 text-xs font-medium shadow-md transition ${
-              showRecentUpdates ? 'bg-amber-600 text-white' : 'bg-white/95 text-slate-700'
+            className={`flex shrink-0 items-center gap-1.5 rounded-xl border px-3 py-2.5 text-xs font-bold shadow-md transition ${
+              showRecentUpdates
+                ? 'border-[#9a6b26] bg-[#9a6b26] text-white'
+                : 'border-[#d4cab8] bg-[#faf7f0]/95 text-[#3b352c]'
             }`}
           >
             <History className="h-3.5 w-3.5" />
-            更新履歴 ({spots.length})
+            更新録 ({spots.length})
           </button>
 
           {/* ログイン / ユーザー表示 */}
           {currentUser ? (
-            <div className="flex shrink-0 items-center gap-1.5 rounded-xl bg-slate-900 px-3 py-2 text-xs font-medium text-white shadow-md">
-              <UserIcon className="h-3.5 w-3.5 text-emerald-400" />
+            <div className="flex shrink-0 items-center gap-1.5 rounded-xl border border-[#0f233c] bg-[#0f233c] px-3 py-2 text-xs font-medium text-[#faf7f0] shadow-md">
+              <UserIcon className="h-3.5 w-3.5 text-[#e6b422]" />
               <span>{getUserDisplayName(currentUser)}</span>
               <button
                 type="button"
                 onClick={handleLogout}
                 title="ログアウト"
-                className="ml-1 rounded p-0.5 text-slate-300 hover:bg-slate-700 hover:text-white"
+                className="ml-1 rounded p-0.5 text-[#cbd5e1] hover:bg-white/10 hover:text-white"
               >
                 <LogOut className="h-3.5 w-3.5" />
               </button>
@@ -1157,7 +1187,7 @@ export default function WaterSpotMapPage() {
                 setAuthNotice(null);
                 setShowAuthModal(true);
               }}
-              className="flex shrink-0 items-center gap-1.5 rounded-xl bg-white/95 px-3 py-2.5 text-xs font-bold text-blue-700 shadow-md transition hover:bg-blue-50"
+              className="flex shrink-0 items-center gap-1.5 rounded-xl border border-[#16325c] bg-[#faf7f0]/95 px-3 py-2.5 text-xs font-bold text-[#16325c] shadow-md transition hover:bg-[#e8f1f8]"
             >
               <UserIcon className="h-3.5 w-3.5" />
               ログイン / 登録
@@ -1165,19 +1195,37 @@ export default function WaterSpotMapPage() {
           )}
         </div>
 
-        {/* 2段目：水辺カテゴリ絞り込みバー */}
+        {/* 2段目：水辺カテゴリ ＆ 名水百選200選 絞り込みバー */}
         <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 [scrollbar-width:none]">
           <button
             type="button"
-            onClick={() => setCategoryFilter('all')}
-            className={`shrink-0 rounded-full px-3 py-1 text-xs font-bold shadow-sm transition ${
-              categoryFilter === 'all'
-                ? 'bg-slate-900 text-white'
-                : 'bg-white/90 text-slate-700 hover:bg-white'
+            onClick={() => {
+              setCategoryFilter('all');
+              setOnlyMeisui(false);
+            }}
+            className={`shrink-0 rounded-full border px-3 py-1 text-xs font-bold shadow-xs transition ${
+              categoryFilter === 'all' && !onlyMeisui
+                ? 'border-[#0f233c] bg-[#0f233c] text-[#faf7f0]'
+                : 'border-[#d4cab8] bg-[#faf7f0]/92 text-[#3b352c] hover:bg-white'
             }`}
           >
             すべて ({spots.length})
           </button>
+
+          {/* 名水百選（昭和・平成 200選）専用トグル */}
+          <button
+            type="button"
+            onClick={() => setOnlyMeisui(!onlyMeisui)}
+            className={`flex shrink-0 items-center gap-1 rounded-full border px-3 py-1 text-xs font-bold shadow-xs transition ${
+              onlyMeisui
+                ? 'border-[#8c6218] bg-[#9a6b26] text-white'
+                : 'border-[#d9c398] bg-[#fef9ec]/95 text-[#7c5310] hover:bg-[#fdf3d7]'
+            }`}
+          >
+            <Sparkles className="h-3 w-3" />
+            名水百選 ({meisuiCount})
+          </button>
+
           {Object.entries(WATER_CATEGORIES).map(([key, meta]) => {
             const count = spots.filter((s) => normalizeCategoryKey(s.topography_type) === key).length;
             const active = categoryFilter === key;
@@ -1186,10 +1234,10 @@ export default function WaterSpotMapPage() {
                 key={key}
                 type="button"
                 onClick={() => setCategoryFilter(active ? 'all' : key)}
-                className={`shrink-0 rounded-full px-3 py-1 text-xs font-medium shadow-sm transition ${
+                className={`shrink-0 rounded-full border px-3 py-1 text-xs font-bold shadow-xs transition ${
                   active
-                    ? 'bg-blue-600 font-bold text-white'
-                    : 'bg-white/90 text-slate-700 hover:bg-white'
+                    ? 'border-[#005f73] bg-[#005f73] text-white'
+                    : 'border-[#d4cab8] bg-[#faf7f0]/92 text-[#3b352c] hover:bg-white'
                 }`}
               >
                 {meta.label} ({count})
@@ -1200,22 +1248,24 @@ export default function WaterSpotMapPage() {
 
         {/* GPSエラー通知バナー */}
         {gpsError && (
-          <div className="flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50/95 px-3 py-2 text-xs text-rose-800 shadow-md">
+          <div className="flex items-center justify-between gap-2 rounded-xl border border-[#c53d43] bg-[#fdf2f2]/95 px-3 py-2 text-xs text-[#8f1d22] shadow-md">
             <span>{gpsError}</span>
             <button type="button" onClick={() => setGpsError(null)}>
-              <X className="h-4 w-4 text-rose-500" />
+              <X className="h-4 w-4 text-[#c53d43]" />
             </button>
           </div>
         )}
       </div>
 
-      {/* 地図タップ待機中のフローティングガイド（現在地切替ボタン付き） */}
+      {/* 地図タップ待機中のフローティングガイド */}
       {isAddingSpot && !newCoords && (
-        <div className="absolute bottom-6 left-1/2 z-20 flex w-[92%] max-w-md -translate-x-1/2 items-center justify-between gap-2 rounded-2xl bg-slate-900/95 px-4 py-3 text-xs text-white shadow-2xl backdrop-blur">
+        <div className="absolute bottom-6 left-1/2 z-20 flex w-[92%] max-w-md -translate-x-1/2 items-center justify-between gap-2 rounded-2xl border border-[#3d4d63] bg-[#0f233c]/95 px-4 py-3 text-xs text-[#faf7f0] shadow-2xl backdrop-blur">
           <div>
-            <div className="font-bold">登録する水辺の場所を選択</div>
-            <div className="text-[11px] text-slate-300">
-              地図上の場所をタップするか、現在地GPSを使用
+            <div className="font-[family-name:var(--font-shippori)] text-sm font-bold">
+              水辺の場所を指定する
+            </div>
+            <div className="text-[11px] text-[#cbd5e1]">
+              地図上をタップするか、現在地GPSを使用
             </div>
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
@@ -1223,7 +1273,7 @@ export default function WaterSpotMapPage() {
               type="button"
               onClick={handleRegisterAtCurrentLocation}
               disabled={isLocatingGps}
-              className="flex items-center gap-1 rounded-xl bg-emerald-500 px-3 py-2 font-bold text-slate-950 hover:bg-emerald-400"
+              className="flex items-center gap-1 rounded-xl bg-[#e6b422] px-3 py-2 font-bold text-[#0f233c] hover:bg-[#f0c43c]"
             >
               <Navigation className="h-3.5 w-3.5" />
               現在地を使う
@@ -1231,7 +1281,7 @@ export default function WaterSpotMapPage() {
             <button
               type="button"
               onClick={() => setIsAddingSpot(false)}
-              className="rounded-xl bg-slate-800 p-2 text-slate-300 hover:text-white"
+              className="rounded-xl bg-white/10 p-2 text-[#cbd5e1] hover:text-white"
             >
               <X className="h-4 w-4" />
             </button>
@@ -1241,18 +1291,18 @@ export default function WaterSpotMapPage() {
 
       {/* ユーザー登録・ログインモーダル */}
       {showAuthModal && (
-        <div className="fixed inset-0 z-30 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-2xl">
-            <div className="mb-4 flex items-center justify-between">
-              <h2 className="text-base font-bold">
-                {authMode === 'login' ? 'ログイン' : '新規ユーザー登録'}
+        <div className="fixed inset-0 z-30 flex items-center justify-center bg-[#0f233c]/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-sm rounded-2xl border border-[#d4cab8] bg-[#faf7f0] p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between border-b border-[#e2d9c8] pb-3">
+              <h2 className="font-[family-name:var(--font-shippori)] text-lg font-extrabold text-[#0f233c]">
+                {authMode === 'login' ? '水脈図へログイン' : '新規観測者登録'}
               </h2>
               <button type="button" onClick={() => setShowAuthModal(false)}>
-                <X className="h-5 w-5 text-slate-400" />
+                <X className="h-5 w-5 text-[#7a6f5d]" />
               </button>
             </div>
 
-            <div className="mb-4 flex rounded-xl bg-slate-100 p-1 text-xs font-bold">
+            <div className="mb-4 flex rounded-xl border border-[#d4cab8] bg-[#efe9dc] p-1 text-xs font-bold">
               <button
                 type="button"
                 onClick={() => {
@@ -1260,7 +1310,9 @@ export default function WaterSpotMapPage() {
                   setAuthError(null);
                 }}
                 className={`flex-1 rounded-lg py-2 transition ${
-                  authMode === 'login' ? 'bg-white text-blue-600 shadow-xs' : 'text-slate-600'
+                  authMode === 'login'
+                    ? 'bg-[#0f233c] text-[#faf7f0] shadow-xs'
+                    : 'text-[#5c5346]'
                 }`}
               >
                 ログイン
@@ -1272,7 +1324,9 @@ export default function WaterSpotMapPage() {
                   setAuthError(null);
                 }}
                 className={`flex-1 rounded-lg py-2 transition ${
-                  authMode === 'signup' ? 'bg-white text-blue-600 shadow-xs' : 'text-slate-600'
+                  authMode === 'signup'
+                    ? 'bg-[#0f233c] text-[#faf7f0] shadow-xs'
+                    : 'text-[#5c5346]'
                 }`}
               >
                 新規登録
@@ -1280,13 +1334,13 @@ export default function WaterSpotMapPage() {
             </div>
 
             {authNotice && (
-              <div className="mb-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs text-blue-800">
+              <div className="mb-3 rounded-lg border border-[#b7cde0] bg-[#e8f1f8] px-3 py-2 text-xs text-[#16325c]">
                 {authNotice}
               </div>
             )}
 
             {authError && (
-              <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+              <div className="mb-3 rounded-lg border border-[#e5a9ac] bg-[#fdf2f2] px-3 py-2 text-xs text-[#8f1d22]">
                 {authError}
               </div>
             )}
@@ -1294,22 +1348,22 @@ export default function WaterSpotMapPage() {
             <form onSubmit={handleAuthSubmit} className="space-y-3">
               {authMode === 'signup' && (
                 <div>
-                  <label className="mb-1 block text-xs font-bold text-slate-700">
+                  <label className="mb-1 block text-xs font-bold text-[#3b352c]">
                     表示名（記録者名として公開されます）
                   </label>
                   <input
                     type="text"
                     required
-                    placeholder="例：水辺ウォッチャー"
+                    placeholder="例：水脈ウォッチャー"
                     value={authDisplayName}
                     onChange={(e) => setAuthDisplayName(e.target.value)}
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                    className="w-full rounded-lg border border-[#cfc4b0] bg-white px-3 py-2 text-sm"
                   />
                 </div>
               )}
 
               <div>
-                <label className="mb-1 block text-xs font-bold text-slate-700">
+                <label className="mb-1 block text-xs font-bold text-[#3b352c]">
                   メールアドレス
                 </label>
                 <input
@@ -1318,12 +1372,12 @@ export default function WaterSpotMapPage() {
                   placeholder="name@example.com"
                   value={authEmail}
                   onChange={(e) => setAuthEmail(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  className="w-full rounded-lg border border-[#cfc4b0] bg-white px-3 py-2 text-sm"
                 />
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-bold text-slate-700">
+                <label className="mb-1 block text-xs font-bold text-[#3b352c]">
                   パスワード（6文字以上）
                 </label>
                 <input
@@ -1333,14 +1387,14 @@ export default function WaterSpotMapPage() {
                   placeholder="••••••"
                   value={authPassword}
                   onChange={(e) => setAuthPassword(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                  className="w-full rounded-lg border border-[#cfc4b0] bg-white px-3 py-2 text-sm"
                 />
               </div>
 
               <button
                 type="submit"
                 disabled={isAuthLoading}
-                className="w-full rounded-lg bg-blue-600 py-2.5 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-50"
+                className="w-full rounded-xl bg-[#0f233c] py-2.5 text-sm font-bold text-[#faf7f0] hover:bg-[#1a375c] disabled:opacity-50"
               >
                 {isAuthLoading
                   ? '処理中...'
@@ -1355,45 +1409,55 @@ export default function WaterSpotMapPage() {
 
       {/* 最近の更新履歴パネル */}
       {showRecentUpdates && (
-        <div className="absolute top-28 left-3 z-20 max-h-[70vh] w-[92%] max-w-md overflow-y-auto rounded-2xl bg-white p-4 shadow-2xl">
-          <div className="mb-3 flex items-center justify-between border-b pb-2">
+        <div className="absolute top-28 left-3 z-20 max-h-[70vh] w-[92%] max-w-md overflow-y-auto rounded-2xl border border-[#d4cab8] bg-[#faf7f0] p-4 shadow-2xl">
+          <div className="mb-3 flex items-center justify-between border-b border-[#e2d9c8] pb-2">
             <div>
-              <h2 className="text-sm font-bold">最近更新された水辺スポット</h2>
-              <p className="text-[11px] text-slate-500">
-                新規登録・場所情報編集・観測記録の最終更新順
+              <h2 className="font-[family-name:var(--font-shippori)] text-base font-extrabold text-[#0f233c]">
+                水辺の更新録
+              </h2>
+              <p className="text-[11px] text-[#6b6254]">
+                新規登録・場所情報編集・観測記録の新しい順
               </p>
             </div>
             <button type="button" onClick={() => setShowRecentUpdates(false)}>
-              <X className="h-5 w-5 text-slate-400" />
+              <X className="h-5 w-5 text-[#7a6f5d]" />
             </button>
           </div>
 
           <div className="space-y-2">
             {spots.map((spot) => {
               const cat = getCategoryMeta(spot.topography_type);
+              const meisui = getMeisuiEra(spot.description);
               return (
                 <button
                   key={spot.id}
                   type="button"
                   onClick={() => handleSelectFromHistory(spot)}
-                  className="w-full rounded-xl border border-slate-100 bg-slate-50 p-3 text-left transition hover:border-blue-300 hover:bg-blue-50/40"
+                  className="w-full rounded-xl border border-[#dfd6c5] bg-[#fdfbf7] p-3 text-left transition hover:border-[#0f233c] hover:bg-white"
                 >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <span
                         className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${cat.badgeClass}`}
                       >
                         {cat.shortLabel}
                       </span>
-                      <span className="font-bold text-slate-900">{spot.name}</span>
+                      {meisui && (
+                        <span className="rounded border border-[#d9c398] bg-[#fef9ec] px-1.5 py-0.5 text-[10px] font-bold text-[#7c5310]">
+                          {meisui}
+                        </span>
+                      )}
+                      <span className="font-[family-name:var(--font-shippori)] font-bold text-[#0f233c]">
+                        {spot.name}
+                      </span>
                     </div>
-                    <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-800">
+                    <span className="shrink-0 rounded-full border border-[#d4cab8] bg-[#f4efe4] px-2 py-0.5 font-mono text-[10px] font-bold text-[#3b352c]">
                       {formatRelativeTime(spot.updated_at)}
                     </span>
                   </div>
-                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
-                    <span>更新日時: {formatDateTime(spot.updated_at)}</span>
-                    {spot.updated_by_name && <span>更新者: {spot.updated_by_name}</span>}
+                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-[#6b6254]">
+                    <span>更新: {formatDateTime(spot.updated_at)}</span>
+                    {spot.updated_by_name && <span>記帳: {spot.updated_by_name}</span>}
                   </div>
                 </button>
               );
@@ -1404,12 +1468,14 @@ export default function WaterSpotMapPage() {
 
       {/* 10秒クイック新規水辺登録モーダル */}
       {isAddingSpot && newCoords && (
-        <div className="absolute bottom-4 left-1/2 z-20 max-h-[82vh] w-[94%] max-w-md -translate-x-1/2 overflow-y-auto rounded-2xl bg-white p-5 shadow-2xl">
+        <div className="absolute bottom-4 left-1/2 z-20 max-h-[82vh] w-[94%] max-w-md -translate-x-1/2 overflow-y-auto rounded-2xl border border-[#d4cab8] bg-[#faf7f0] p-5 shadow-2xl">
           <div className="mb-1 flex items-center justify-between">
             <div className="flex items-center gap-2">
-              <h2 className="font-bold">新しい水辺を登録</h2>
+              <h2 className="font-[family-name:var(--font-shippori)] text-base font-extrabold text-[#0f233c]">
+                新しい水辺を記す
+              </h2>
               {coordSource === 'gps' && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                <span className="inline-flex items-center gap-1 rounded-full border border-[#b4d6cb] bg-[#e7f3ef] px-2 py-0.5 text-[10px] font-bold text-[#1b5e4b]">
                   <LocateFixed className="h-3 w-3" />
                   GPS現在地
                   {userLocation?.accuracy ? ` (±${userLocation.accuracy}m)` : ''}
@@ -1425,33 +1491,33 @@ export default function WaterSpotMapPage() {
                 setSpotError(null);
               }}
             >
-              <X className="h-5 w-5 text-slate-400" />
+              <X className="h-5 w-5 text-[#7a6f5d]" />
             </button>
           </div>
-          <p className="mb-3 font-mono text-[11px] text-slate-500">
-            {newCoords.lat}, {newCoords.lng}
+          <p className="mb-3 font-mono text-[11px] text-[#6b6254]">
+            北緯 {newCoords.lat} ／ 東経 {newCoords.lng}
           </p>
 
           {/* 標高・地質の自動取得ステータス */}
-          <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-700">
+          <div className="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-[#dfd6c5] bg-[#f4efe4] px-3 py-2 text-[11px] text-[#3b352c]">
             {isLoadingMeta ? (
-              <span className="flex items-center gap-1.5 text-slate-500">
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-600" />
+              <span className="flex items-center gap-1.5 text-[#6b6254]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-[#0f233c]" />
                 標高・地質を自動取得中...
               </span>
             ) : (
               <>
-                <span className="flex items-center gap-1 font-mono font-bold text-emerald-800">
-                  <Mountain className="h-3.5 w-3.5 text-emerald-600" />
+                <span className="flex items-center gap-1 font-mono font-bold text-[#1b5e4b]">
+                  <Mountain className="h-3.5 w-3.5 text-[#1b5e4b]" />
                   {elevationInfo?.elevation_m !== null && elevationInfo?.elevation_m !== undefined
                     ? `標高 ${elevationInfo.elevation_m}m`
                     : '標高 --'}
                 </span>
-                <span className="text-slate-300">|</span>
-                <span className="flex items-center gap-1.5 font-medium text-amber-900">
+                <span className="text-[#c5baa6]">|</span>
+                <span className="flex items-center gap-1.5 font-medium text-[#7c5310]">
                   {geologyInfo?.color && (
                     <span
-                      className="inline-block h-2.5 w-2.5 rounded-full border border-slate-400"
+                      className="inline-block h-2.5 w-2.5 rounded-full border border-[#7a6f5d]"
                       style={{ backgroundColor: geologyInfo.color }}
                     />
                   )}
@@ -1462,15 +1528,15 @@ export default function WaterSpotMapPage() {
           </div>
 
           {spotError && (
-            <div className="mb-3 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-700">
+            <div className="mb-3 rounded-lg border border-[#e5a9ac] bg-[#fdf2f2] px-3 py-2 text-xs font-medium text-[#8f1d22]">
               {spotError}
             </div>
           )}
 
           <form onSubmit={handleCreateSpot} className="space-y-3">
             <div>
-              <label className="mb-1.5 block text-xs font-bold text-slate-700">
-                1. 水辺のタイプ
+              <label className="mb-1.5 block text-xs font-bold text-[#3b352c]">
+                一、水辺の種別
               </label>
               <div className="grid grid-cols-2 gap-1.5">
                 {Object.entries(WATER_CATEGORIES).map(([key, meta]) => {
@@ -1482,8 +1548,8 @@ export default function WaterSpotMapPage() {
                       onClick={() => setNewCategory(key)}
                       className={`rounded-xl border px-3 py-2 text-left text-xs font-bold transition ${
                         selected
-                          ? 'border-blue-600 bg-blue-600 text-white shadow-xs'
-                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                          ? 'border-[#0f233c] bg-[#0f233c] text-[#faf7f0] shadow-xs'
+                          : 'border-[#d4cab8] bg-white text-[#3b352c] hover:bg-[#f4efe4]'
                       }`}
                     >
                       {meta.label}
@@ -1494,8 +1560,8 @@ export default function WaterSpotMapPage() {
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-bold text-slate-700">
-                2. 場所の名前（必須）
+              <label className="mb-1 block text-xs font-bold text-[#3b352c]">
+                二、場所の名前（必須）
               </label>
               <input
                 ref={nameInputRef}
@@ -1506,26 +1572,26 @@ export default function WaterSpotMapPage() {
                   setNewName(e.target.value);
                   if (spotError) setSpotError(null);
                 }}
-                className="w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm focus:border-blue-600 focus:outline-none"
+                className="w-full rounded-xl border border-[#cfc4b0] bg-white px-3 py-2.5 text-sm focus:border-[#0f233c] focus:outline-none"
               />
             </div>
 
             <div>
               <input
                 type="text"
-                placeholder="ひとことメモ（任意・例：木陰で水音が心地よい）"
+                placeholder="ひとこと覚書（任意・例：木陰で水音が涼やか）"
                 value={newDesc}
                 onChange={(e) => setNewDesc(e.target.value)}
-                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-xs focus:border-blue-600 focus:outline-none"
+                className="w-full rounded-xl border border-[#d4cab8] bg-white px-3 py-2 text-xs focus:border-[#0f233c] focus:outline-none"
               />
             </div>
 
             <button
               type="submit"
               disabled={isSavingSpot}
-              className="w-full cursor-pointer rounded-xl bg-emerald-600 py-3 text-sm font-bold text-white shadow hover:bg-emerald-700 disabled:opacity-50"
+              className="w-full cursor-pointer rounded-xl bg-[#0f233c] py-3 text-sm font-bold text-[#faf7f0] shadow hover:bg-[#1a375c] disabled:opacity-50"
             >
-              {isSavingSpot ? '登録中...' : 'この水辺を登録する'}
+              {isSavingSpot ? '記帳中...' : 'この水辺を地図に記す'}
             </button>
           </form>
         </div>
@@ -1533,10 +1599,16 @@ export default function WaterSpotMapPage() {
 
       {/* スポット詳細 ＆ 10秒クイック記録 ＆ 折りたたみ詳細計測パネル */}
       {selectedSpot && (
-        <div className="absolute right-0 bottom-0 left-0 z-20 mx-auto max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-t-2xl bg-white p-5 shadow-2xl md:right-4 md:bottom-4 md:left-auto md:rounded-2xl">
+        <div className="absolute right-0 bottom-0 left-0 z-20 mx-auto max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-[#d4cab8] bg-[#faf7f0] p-5 shadow-2xl md:right-4 md:bottom-4 md:left-auto md:rounded-2xl">
           <div className="mb-2 flex items-start justify-between">
             <div>
               <div className="flex flex-wrap items-center gap-1.5">
+                {selectedMeisuiEra && (
+                  <span className="inline-flex items-center gap-1 rounded border border-[#c9a354] bg-[#fef9ec] px-2 py-0.5 font-[family-name:var(--font-shippori)] text-xs font-extrabold text-[#7c5310] shadow-2xs">
+                    <Sparkles className="h-3 w-3 text-[#b8860b]" />
+                    {selectedMeisuiEra}
+                  </span>
+                )}
                 {selectedCatMeta && (
                   <span
                     className={`inline-block rounded border px-2 py-0.5 text-xs font-bold ${selectedCatMeta.badgeClass}`}
@@ -1545,15 +1617,15 @@ export default function WaterSpotMapPage() {
                   </span>
                 )}
                 {selectedSpot.elevation_m !== null && (
-                  <span className="inline-flex items-center gap-1 rounded bg-emerald-50 px-2 py-0.5 font-mono text-xs font-medium text-emerald-800">
+                  <span className="inline-flex items-center gap-1 rounded border border-[#b4d6cb] bg-[#e7f3ef] px-2 py-0.5 font-mono text-xs font-bold text-[#1b5e4b]">
                     標高 {selectedSpot.elevation_m}m
                   </span>
                 )}
                 {selectedSpot.geology_lithology && (
-                  <span className="inline-flex items-center gap-1.5 rounded bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900">
+                  <span className="inline-flex items-center gap-1.5 rounded border border-[#dfd6c5] bg-[#f4efe4] px-2 py-0.5 text-xs font-bold text-[#5c4318]">
                     {selectedSpot.geology_color && (
                       <span
-                        className="inline-block h-2.5 w-2.5 rounded-full border border-slate-400"
+                        className="inline-block h-2.5 w-2.5 rounded-full border border-[#7a6f5d]"
                         style={{ backgroundColor: selectedSpot.geology_color }}
                       />
                     )}
@@ -1561,46 +1633,48 @@ export default function WaterSpotMapPage() {
                   </span>
                 )}
               </div>
-              <div className="mt-1 flex items-center gap-2">
-                <h2 className="text-lg font-bold">{selectedSpot.name}</h2>
+              <div className="mt-1.5 flex items-center gap-2">
+                <h2 className="font-[family-name:var(--font-shippori)] text-xl font-extrabold tracking-wide text-[#0f233c]">
+                  {selectedSpot.name}
+                </h2>
                 {!isEditingSpot && (
                   <button
                     type="button"
                     onClick={handleStartEditSpot}
                     title="場所情報を編集"
-                    className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                    className="rounded-lg p-1 text-[#7a6f5d] hover:bg-[#ede7da] hover:text-[#0f233c]"
                   >
                     <Pencil className="h-3.5 w-3.5" />
                   </button>
                 )}
               </div>
               {selectedSpot.geology_age && (
-                <p className="text-[11px] text-slate-500">
+                <p className="text-[11px] text-[#6b6254]">
                   地質時代：{selectedSpot.geology_age}
-                  {selectedSpot.geology_symbol ? ` [${selectedSpot.geology_symbol}]` : ''}
+                  {selectedSpot.geology_symbol ? ` ［${selectedSpot.geology_symbol}］` : ''}
                 </p>
               )}
             </div>
             <button type="button" onClick={() => setSelectedSpot(null)}>
-              <X className="h-5 w-5 text-slate-400" />
+              <X className="h-5 w-5 text-[#7a6f5d]" />
             </button>
           </div>
 
           {/* 最終更新日時・更新者・登録者ステータスバー */}
-          <div className="mb-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-600">
+          <div className="mb-3 rounded-xl border border-[#dfd6c5] bg-[#f4efe4] px-3 py-2 text-[11px] text-[#4a443b]">
             <div className="flex flex-wrap items-center justify-between gap-1">
-              <span className="font-bold text-slate-800">
+              <span className="font-bold text-[#0f233c]">
                 最終更新: {formatDateTime(selectedSpot.updated_at)}（
                 {formatRelativeTime(selectedSpot.updated_at)}）
               </span>
               {selectedSpot.updated_by_name && (
-                <span className="rounded bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-700 shadow-2xs">
-                  更新者: {selectedSpot.updated_by_name}
+                <span className="rounded border border-[#d4cab8] bg-[#faf7f0] px-1.5 py-0.5 text-[10px] font-bold text-[#3b352c]">
+                  記帳: {selectedSpot.updated_by_name}
                 </span>
               )}
             </div>
-            <div className="mt-0.5 flex flex-wrap items-center justify-between gap-1 text-[10px] text-slate-500">
-              <span>初回登録: {formatDateTime(selectedSpot.created_at)}</span>
+            <div className="mt-0.5 flex flex-wrap items-center justify-between gap-1 text-[10px] text-[#6b6254]">
+              <span>初出登録: {formatDateTime(selectedSpot.created_at)}</span>
               {selectedSpot.created_by_name && (
                 <span>登録者: {selectedSpot.created_by_name}</span>
               )}
@@ -1611,46 +1685,46 @@ export default function WaterSpotMapPage() {
           {isEditingSpot ? (
             <form
               onSubmit={handleSaveEditSpot}
-              className="mb-4 space-y-2.5 rounded-xl border border-emerald-200 bg-emerald-50/40 p-3"
+              className="mb-4 space-y-2.5 rounded-xl border border-[#b7cde0] bg-[#e8f1f8]/50 p-3"
             >
-              <div className="text-xs font-bold text-emerald-900">場所情報の編集</div>
+              <div className="text-xs font-bold text-[#0f233c]">場所情報の編集</div>
               <input
                 type="text"
                 required
                 value={editName}
                 onChange={(e) => setEditName(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                className="w-full rounded-lg border border-[#cfc4b0] bg-white px-3 py-1.5 text-sm"
               />
               <select
                 value={editCategory}
                 onChange={(e) => setEditCategory(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                className="w-full rounded-lg border border-[#cfc4b0] bg-white px-3 py-1.5 text-sm"
               >
                 {Object.entries(WATER_CATEGORIES).map(([k, v]) => (
                   <option key={k} value={k}>
-                    水辺タイプ：{v.label}
+                    水辺種別：{v.label}
                   </option>
                 ))}
               </select>
               <textarea
                 value={editDesc}
                 onChange={(e) => setEditDesc(e.target.value)}
-                placeholder="現場のメモ"
+                placeholder="現場の覚書"
                 rows={2}
-                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-sm"
+                className="w-full rounded-lg border border-[#cfc4b0] bg-white px-3 py-1.5 text-sm"
               />
               <div className="flex gap-2">
                 <button
                   type="button"
                   onClick={() => setIsEditingSpot(false)}
-                  className="flex-1 rounded-lg bg-white py-1.5 text-xs font-bold text-slate-600"
+                  className="flex-1 rounded-lg border border-[#d4cab8] bg-white py-1.5 text-xs font-bold text-[#5c5346]"
                 >
-                  キャンセル
+                  戻る
                 </button>
                 <button
                   type="submit"
                   disabled={isUpdatingSpot}
-                  className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-emerald-600 py-1.5 text-xs font-bold text-white"
+                  className="flex flex-1 items-center justify-center gap-1 rounded-lg bg-[#0f233c] py-1.5 text-xs font-bold text-[#faf7f0]"
                 >
                   <Check className="h-3.5 w-3.5" />
                   {isUpdatingSpot ? '更新中...' : '変更を保存'}
@@ -1659,7 +1733,9 @@ export default function WaterSpotMapPage() {
             </form>
           ) : (
             selectedSpot.description && (
-              <p className="mb-3 text-xs text-slate-600">{selectedSpot.description}</p>
+              <p className="mb-3 text-xs leading-relaxed text-[#4a443b]">
+                {selectedSpot.description}
+              </p>
             )
           )}
 
@@ -1668,74 +1744,76 @@ export default function WaterSpotMapPage() {
               <button
                 type="button"
                 onClick={handleOpenLogForm}
-                className="mb-4 flex w-full items-center justify-center gap-2 rounded-xl bg-blue-600 py-3 text-sm font-bold text-white shadow hover:bg-blue-700"
+                className="mb-4 flex w-full items-center justify-center gap-2 rounded-xl bg-[#0f233c] py-3 text-sm font-bold text-[#faf7f0] shadow transition hover:bg-[#1a375c]"
               >
-                <Timer className="h-4 w-4" />
-                この水辺のようす・観測データを記録する
+                <Timer className="h-4 w-4 text-[#7dd3fc]" />
+                この水辺のようす・観測値を記帳する
               </button>
 
               <DischargeChart logs={spotLogs} />
 
-              <h3 className="mb-2 text-xs font-bold text-slate-500">
-                記録履歴（{spotLogs.length}件）
+              <h3 className="mb-2 font-[family-name:var(--font-shippori)] text-xs font-bold text-[#5c5346]">
+                観測帳履歴（{spotLogs.length}件）
               </h3>
               <div className="space-y-2">
                 {spotLogs.length === 0 && (
-                  <p className="py-4 text-center text-xs text-slate-400">まだ記録がありません</p>
+                  <p className="py-4 text-center text-xs text-[#7a6f5d]">まだ記録がありません</p>
                 )}
                 {spotLogs.map((log) => (
                   <div
                     key={log.id}
-                    className="rounded-xl border border-slate-100 bg-slate-50 p-3 text-xs"
+                    className="rounded-xl border border-[#dfd6c5] bg-[#fdfbf7] p-3 text-xs"
                   >
                     <div className="flex items-center justify-between font-bold">
-                      <span>{STATUS_META[log.flow_status]?.label || log.flow_status}</span>
-                      <span className="font-mono text-[11px] text-slate-400">
+                      <span className="text-[#0f233c]">
+                        {STATUS_META[log.flow_status]?.label || log.flow_status}
+                      </span>
+                      <span className="font-mono text-[11px] text-[#7a6f5d]">
                         {formatDateTime(log.observed_at)}
                       </span>
                     </div>
                     {log.author_name && (
-                      <div className="mt-0.5 text-[10px] text-slate-500">
-                        記録者: {log.author_name}
+                      <div className="mt-0.5 text-[10px] text-[#6b6254]">
+                        記帳者: {log.author_name}
                       </div>
                     )}
                     <div className="mt-1.5 flex flex-wrap gap-2 font-mono text-[11px]">
                       {log.discharge_l_min !== null && (
-                        <span className="rounded bg-blue-100/80 px-1.5 py-0.5 font-bold text-blue-800">
+                        <span className="rounded border border-[#b7cde0] bg-[#e8f1f8] px-1.5 py-0.5 font-bold text-[#16325c]">
                           流量: {log.discharge_l_min} L/min
                         </span>
                       )}
                       {log.meter_reading_m3 !== null && (
-                        <span className="rounded bg-indigo-100/80 px-1.5 py-0.5 font-bold text-indigo-800">
+                        <span className="rounded border border-[#c5c2e2] bg-[#ecebf6] px-1.5 py-0.5 font-bold text-[#2e2d6b]">
                           水量計: {log.meter_reading_m3} m³
                         </span>
                       )}
                       {log.water_temp_c !== null && (
-                        <span className="rounded bg-orange-100/80 px-1.5 py-0.5 font-bold text-orange-800">
+                        <span className="rounded border border-[#e6c4a8] bg-[#fbf0e6] px-1.5 py-0.5 font-bold text-[#8c4314]">
                           水温: {log.water_temp_c} ℃
                         </span>
                       )}
                       {log.ec_us_cm !== null && (
-                        <span className="rounded bg-teal-100/80 px-1.5 py-0.5 text-teal-800">
+                        <span className="rounded border border-[#b2d8df] bg-[#e6f4f6] px-1.5 py-0.5 text-[#005f73]">
                           EC: {log.ec_us_cm} μS/cm
                         </span>
                       )}
                       {log.ph !== null && (
-                        <span className="rounded bg-purple-100/80 px-1.5 py-0.5 text-purple-800">
+                        <span className="rounded border border-[#d6c2e2] bg-[#f4ecf8] px-1.5 py-0.5 text-[#5a2d75]">
                           pH: {log.ph}
                         </span>
                       )}
                     </div>
-                    {log.comment && <p className="mt-1.5 text-slate-600">{log.comment}</p>}
+                    {log.comment && <p className="mt-1.5 text-[#3b352c]">{log.comment}</p>}
                   </div>
                 ))}
               </div>
             </>
           ) : (
-            <form onSubmit={handleCreateLog} className="space-y-3.5 border-t pt-3">
+            <form onSubmit={handleCreateLog} className="space-y-3.5 border-t border-[#e2d9c8] pt-3">
               <div>
-                <label className="mb-1.5 block text-xs font-bold text-slate-700">
-                  1. 水のようす・水量感
+                <label className="mb-1.5 block text-xs font-bold text-[#3b352c]">
+                  一、水のようす・水量感
                 </label>
                 <div className="grid grid-cols-2 gap-1.5">
                   {Object.entries(STATUS_META).map(([k, v]) => {
@@ -1747,8 +1825,8 @@ export default function WaterSpotMapPage() {
                         onClick={() => setFlowStatus(k)}
                         className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold transition ${
                           selected
-                            ? 'border-blue-600 bg-blue-600 text-white shadow-xs'
-                            : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                            ? 'border-[#0f233c] bg-[#0f233c] text-[#faf7f0] shadow-xs'
+                            : 'border-[#d4cab8] bg-white text-[#3b352c] hover:bg-[#f4efe4]'
                         }`}
                       >
                         <span
@@ -1763,22 +1841,22 @@ export default function WaterSpotMapPage() {
               </div>
 
               <div>
-                <label className="mb-1 block text-xs font-bold text-slate-700">
-                  2. ひとことメモ（任意）
+                <label className="mb-1 block text-xs font-bold text-[#3b352c]">
+                  二、ひとこと覚書（任意）
                 </label>
                 <input
                   type="text"
-                  placeholder="例：透明度がすごい、冷たくて気持ちいい、水音が涼しい"
+                  placeholder="例：透明度が素晴らしい、冷たくて心地よい、水音が涼やか"
                   value={comment}
                   onChange={(e) => setComment(e.target.value)}
-                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm focus:border-blue-600 focus:outline-none"
+                  className="w-full rounded-xl border border-[#cfc4b0] bg-white px-3 py-2 text-sm focus:border-[#0f233c] focus:outline-none"
                 />
               </div>
 
-              <div className="flex items-center justify-between gap-2 rounded-xl bg-slate-50 px-3 py-2">
-                <span className="flex items-center gap-1 text-xs font-medium text-slate-600">
-                  <CalendarClock className="h-3.5 w-3.5 text-blue-600" />
-                  日時
+              <div className="flex items-center justify-between gap-2 rounded-xl border border-[#dfd6c5] bg-[#f4efe4] px-3 py-2">
+                <span className="flex items-center gap-1 text-xs font-bold text-[#4a443b]">
+                  <CalendarClock className="h-3.5 w-3.5 text-[#0f233c]" />
+                  観測日時
                 </span>
                 <div className="flex items-center gap-1.5">
                   <input
@@ -1786,12 +1864,12 @@ export default function WaterSpotMapPage() {
                     required
                     value={observedAtInput}
                     onChange={(e) => setObservedAtInput(e.target.value)}
-                    className="rounded-lg border border-slate-200 bg-white px-2 py-1 font-mono text-[11px]"
+                    className="rounded-lg border border-[#cfc4b0] bg-white px-2 py-1 font-mono text-[11px]"
                   />
                   <button
                     type="button"
                     onClick={() => setObservedAtInput(getNowLocalInput())}
-                    className="rounded-lg bg-white px-2 py-1 text-[11px] font-medium text-slate-600 shadow-2xs hover:bg-slate-100"
+                    className="rounded-lg border border-[#d4cab8] bg-white px-2 py-1 text-[11px] font-bold text-[#3b352c] hover:bg-[#ede7da]"
                   >
                     今
                   </button>
@@ -1799,27 +1877,27 @@ export default function WaterSpotMapPage() {
               </div>
 
               {/* 折りたたみ式：専門計測パネル */}
-              <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50/70">
+              <div className="overflow-hidden rounded-xl border border-[#d4cab8] bg-[#f4efe4]/80">
                 <button
                   type="button"
                   onClick={() => setShowAdvancedMetrics(!showAdvancedMetrics)}
-                  className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-bold text-slate-700 hover:bg-slate-100/80"
+                  className="flex w-full items-center justify-between px-3.5 py-2.5 text-left text-xs font-bold text-[#0f233c] hover:bg-[#ede7da]"
                 >
                   <span className="flex items-center gap-1.5">
-                    <SlidersHorizontal className="h-3.5 w-3.5 text-blue-600" />
+                    <SlidersHorizontal className="h-3.5 w-3.5 text-[#005f73]" />
                     詳細計測を入力（任意：ボトル・流量計・水量計・水温・EC・pH）
                   </span>
                   {showAdvancedMetrics ? (
-                    <ChevronUp className="h-4 w-4 text-slate-500" />
+                    <ChevronUp className="h-4 w-4 text-[#5c5346]" />
                   ) : (
-                    <ChevronDown className="h-4 w-4 text-slate-500" />
+                    <ChevronDown className="h-4 w-4 text-[#5c5346]" />
                   )}
                 </button>
 
                 {showAdvancedMetrics && (
-                  <div className="space-y-3 border-t border-slate-200 bg-white p-3.5">
+                  <div className="space-y-3 border-t border-[#d4cab8] bg-[#fdfbf7] p-3.5">
                     <div>
-                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                      <label className="mb-1 block text-xs font-bold text-[#3b352c]">
                         流量の計測（L/min）
                       </label>
                       <div className="flex gap-1.5">
@@ -1828,8 +1906,8 @@ export default function WaterSpotMapPage() {
                           onClick={() => setDetailFlowMode('none')}
                           className={`flex-1 rounded-lg py-1.5 text-xs font-bold ${
                             detailFlowMode === 'none'
-                              ? 'bg-slate-800 text-white'
-                              : 'bg-slate-100 text-slate-600'
+                              ? 'bg-[#2c2a27] text-white'
+                              : 'bg-[#efe9dc] text-[#5c5346]'
                           }`}
                         >
                           入力しない
@@ -1839,8 +1917,8 @@ export default function WaterSpotMapPage() {
                           onClick={() => setDetailFlowMode('bottle')}
                           className={`flex-1 rounded-lg py-1.5 text-xs font-bold ${
                             detailFlowMode === 'bottle'
-                              ? 'bg-blue-600 text-white'
-                              : 'bg-slate-100 text-slate-600'
+                              ? 'bg-[#0f233c] text-white'
+                              : 'bg-[#efe9dc] text-[#5c5346]'
                           }`}
                         >
                           ボトル計測
@@ -1850,8 +1928,8 @@ export default function WaterSpotMapPage() {
                           onClick={() => setDetailFlowMode('direct')}
                           className={`flex-1 rounded-lg py-1.5 text-xs font-bold ${
                             detailFlowMode === 'direct'
-                              ? 'bg-blue-600 text-white'
-                              : 'bg-slate-100 text-slate-600'
+                              ? 'bg-[#0f233c] text-white'
+                              : 'bg-[#efe9dc] text-[#5c5346]'
                           }`}
                         >
                           流量計・直接入力
@@ -1860,28 +1938,28 @@ export default function WaterSpotMapPage() {
                     </div>
 
                     {detailFlowMode === 'bottle' && (
-                      <div className="rounded-xl bg-blue-50 p-3 text-center">
+                      <div className="rounded-xl border border-[#b7cde0] bg-[#e8f1f8] p-3 text-center">
                         <div className="mb-2 flex justify-center gap-2 text-xs">
                           {[500, 1000, 2000].map((ml) => (
                             <button
                               key={ml}
                               type="button"
                               onClick={() => setBottleMl(ml)}
-                              className={`rounded px-2.5 py-1 font-medium ${
+                              className={`rounded px-2.5 py-1 font-bold ${
                                 bottleMl === ml
-                                  ? 'bg-blue-600 text-white'
-                                  : 'bg-white text-slate-700'
+                                  ? 'bg-[#0f233c] text-white'
+                                  : 'bg-white text-[#16325c]'
                               }`}
                             >
                               {ml}mL
                             </button>
                           ))}
                         </div>
-                        <div className="my-1 font-mono text-2xl font-bold text-slate-800">
+                        <div className="my-1 font-mono text-2xl font-bold text-[#0f233c]">
                           {elapsedSec.toFixed(2)} 秒
                         </div>
                         {calculatedLMin !== null && (
-                          <div className="mb-2 text-sm font-bold text-blue-700">
+                          <div className="mb-2 text-sm font-bold text-[#005f73]">
                             換算流量：{calculatedLMin} L/min
                           </div>
                         )}
@@ -1890,10 +1968,10 @@ export default function WaterSpotMapPage() {
                             type="button"
                             onClick={() => setTimerRunning(!timerRunning)}
                             className={`rounded-lg px-4 py-1.5 text-xs font-bold text-white ${
-                              timerRunning ? 'bg-rose-600' : 'bg-emerald-600'
+                              timerRunning ? 'bg-[#c53d43]' : 'bg-[#1b5e4b]'
                             }`}
                           >
-                            {timerRunning ? 'ストップ' : '計測スタート'}
+                            {timerRunning ? '停止' : '計測開始'}
                           </button>
                           <button
                             type="button"
@@ -1901,7 +1979,7 @@ export default function WaterSpotMapPage() {
                               setTimerRunning(false);
                               setElapsedSec(0);
                             }}
-                            className="rounded-lg bg-white px-3 py-1.5 text-xs text-slate-600"
+                            className="rounded-lg border border-[#d4cab8] bg-white px-3 py-1.5 text-xs text-[#4a443b]"
                           >
                             リセット
                           </button>
@@ -1910,8 +1988,8 @@ export default function WaterSpotMapPage() {
                     )}
 
                     {detailFlowMode === 'direct' && (
-                      <div className="rounded-xl bg-blue-50 p-3">
-                        <label className="mb-1 block text-xs font-bold text-blue-900">
+                      <div className="rounded-xl border border-[#b7cde0] bg-[#e8f1f8] p-3">
+                        <label className="mb-1 block text-xs font-bold text-[#0f233c]">
                           実測流量 L/min
                         </label>
                         <div className="flex items-center gap-2">
@@ -1921,9 +1999,9 @@ export default function WaterSpotMapPage() {
                             placeholder="例：12.5"
                             value={directDischargeLMin}
                             onChange={(e) => setDirectDischargeLMin(e.target.value)}
-                            className="w-full rounded-lg border border-blue-200 bg-white px-3 py-1.5 font-mono text-sm"
+                            className="w-full rounded-lg border border-[#b7cde0] bg-white px-3 py-1.5 font-mono text-sm"
                           />
-                          <span className="shrink-0 font-mono text-xs text-blue-800">
+                          <span className="shrink-0 font-mono text-xs text-[#16325c]">
                             {directDischargeLMin
                               ? `(${(Number(directDischargeLMin) / 60).toFixed(3)} L/s)`
                               : 'L/min'}
@@ -1932,9 +2010,9 @@ export default function WaterSpotMapPage() {
                       </div>
                     )}
 
-                    <div className="rounded-xl border border-indigo-100 bg-indigo-50/50 p-2.5">
-                      <label className="mb-1 flex items-center gap-1 text-xs font-bold text-indigo-950">
-                        <Gauge className="h-3.5 w-3.5 text-indigo-600" />
+                    <div className="rounded-xl border border-[#c5c2e2] bg-[#ecebf6]/70 p-2.5">
+                      <label className="mb-1 flex items-center gap-1 text-xs font-bold text-[#2e2d6b]">
+                        <Gauge className="h-3.5 w-3.5 text-[#2e2d6b]" />
                         水量計（積算メーター）指針値 m³
                       </label>
                       <input
@@ -1943,12 +2021,12 @@ export default function WaterSpotMapPage() {
                         placeholder="例：1452.380"
                         value={meterReadingM3}
                         onChange={(e) => setMeterReadingM3(e.target.value)}
-                        className="w-full rounded-lg border border-indigo-200 bg-white px-3 py-1.5 font-mono text-sm"
+                        className="w-full rounded-lg border border-[#c5c2e2] bg-white px-3 py-1.5 font-mono text-sm"
                       />
                     </div>
 
                     <div>
-                      <label className="mb-1 block text-xs font-bold text-slate-700">
+                      <label className="mb-1 block text-xs font-bold text-[#3b352c]">
                         水質データ（水温・EC・pH）
                       </label>
                       <div className="grid grid-cols-3 gap-2">
@@ -1958,7 +2036,7 @@ export default function WaterSpotMapPage() {
                           placeholder="水温 ℃"
                           value={waterTemp}
                           onChange={(e) => setWaterTemp(e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
+                          className="w-full rounded-lg border border-[#cfc4b0] bg-white px-2.5 py-1.5 font-mono text-xs"
                         />
                         <input
                           type="number"
@@ -1966,7 +2044,7 @@ export default function WaterSpotMapPage() {
                           placeholder="EC μS/cm"
                           value={ecUsCm}
                           onChange={(e) => setEcUsCm(e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
+                          className="w-full rounded-lg border border-[#cfc4b0] bg-white px-2.5 py-1.5 font-mono text-xs"
                         />
                         <input
                           type="number"
@@ -1974,7 +2052,7 @@ export default function WaterSpotMapPage() {
                           placeholder="pH"
                           value={phVal}
                           onChange={(e) => setPhVal(e.target.value)}
-                          className="w-full rounded-lg border border-slate-300 px-2.5 py-1.5 font-mono text-xs"
+                          className="w-full rounded-lg border border-[#cfc4b0] bg-white px-2.5 py-1.5 font-mono text-xs"
                         />
                       </div>
                     </div>
@@ -1983,7 +2061,7 @@ export default function WaterSpotMapPage() {
               </div>
 
               {logError && (
-                <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">
+                <div className="rounded-lg border border-[#e5a9ac] bg-[#fdf2f2] px-3 py-2 text-xs text-[#8f1d22]">
                   {logError}
                 </div>
               )}
@@ -1992,16 +2070,16 @@ export default function WaterSpotMapPage() {
                 <button
                   type="button"
                   onClick={() => setShowLogForm(false)}
-                  className="flex-1 rounded-xl bg-slate-100 py-2.5 text-xs font-bold"
+                  className="flex-1 rounded-xl border border-[#d4cab8] bg-white py-2.5 text-xs font-bold text-[#5c5346]"
                 >
-                  キャンセル
+                  戻る
                 </button>
                 <button
                   type="submit"
                   disabled={isSavingLog}
-                  className="flex-1 rounded-xl bg-blue-600 py-2.5 text-xs font-bold text-white shadow disabled:opacity-50"
+                  className="flex-1 rounded-xl bg-[#0f233c] py-2.5 text-xs font-bold text-[#faf7f0] shadow disabled:opacity-50"
                 >
-                  {isSavingLog ? '保存中...' : '記録を保存する'}
+                  {isSavingLog ? '記帳中...' : '観測帳に保存する'}
                 </button>
               </div>
             </form>

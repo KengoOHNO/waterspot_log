@@ -1,21 +1,28 @@
 ﻿import type { Metadata } from "next";
-import { Geist, Geist_Mono } from "next/font/google";
+import { Shippori_Mincho, Noto_Sans_JP, JetBrains_Mono } from "next/font/google";
 import "./globals.css";
 
-const geistSans = Geist({
-  variable: "--font-geist-sans",
+const shipporiMincho = Shippori_Mincho({
+  weight: ["500", "700", "800"],
   subsets: ["latin"],
+  variable: "--font-shippori",
 });
 
-const geistMono = Geist_Mono({
-  variable: "--font-geist-mono",
+const notoSansJp = Noto_Sans_JP({
+  weight: ["400", "500", "700"],
   subsets: ["latin"],
+  variable: "--font-noto-sans",
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ["latin"],
+  variable: "--font-mono",
 });
 
 export const metadata: Metadata = {
-  title: "日本全国水辺マップ | 水を感じられる場所マップ",
+  title: "水脈図 — SUIMYAKU | 日本全国・水と地形のフィールドマップ",
   description:
-    "湧水・沢・滝・川辺・用水路・水場など、水を感じられる場所を地形図・地質図とともに記録・共有するマップ",
+    "名水百選200選をはじめ、日本全国の湧水・沢・滝・川辺・用水路を陰影起伏図と地質図とともに記録する和モダン水辺マップ",
 };
 
 export default function RootLayout({
@@ -26,7 +33,7 @@ export default function RootLayout({
   return (
     <html lang="ja">
       <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased`}
+        className={`${shipporiMincho.variable} ${notoSansJp.variable} ${jetbrainsMono.variable} font-[family-name:var(--font-noto-sans)] antialiased`}
       >
         {children}
       </body>
