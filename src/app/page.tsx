@@ -1,4 +1,4 @@
-﻿'use client';
+'use client';
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as maplibregl from 'maplibre-gl';
@@ -40,6 +40,7 @@ import {
   MapPin,
   RotateCcw,
   RefreshCw,
+  Trash2,
 } from 'lucide-react';
 
 type ReactionKey =
@@ -484,7 +485,6 @@ function createSpotMarkerElement(spot: SpringSpot, isBeingEdited = false): HTMLE
   return root;
 }
 
-// 編集中の位置調整用ドラッグ可能プレビューマーカー要素
 function createEditPreviewMarkerElement(): HTMLElement {
   const root = document.createElement('div');
   root.style.cursor = 'grab';
@@ -578,7 +578,7 @@ export default function SuimyakuMapPage() {
   const [rankingTab, setRankingTab] = useState<RankingTab>('total');
   const [showLegend, setShowLegend] = useState(true);
 
-  // スポット情報＆位置調整編集用ステート
+  // スポット情報＆位置調整編集＆削除用ステート
   const [isEditingSpot, setIsEditingSpot] = useState(false);
   const [editName, setEditName] = useState('');
   const [editCategory, setEditCategory] = useState('spring');
@@ -591,6 +591,8 @@ export default function SuimyakuMapPage() {
   const [isLocatingEditGps, setIsLocatingEditGps] = useState(false);
   const [editError, setEditError] = useState<string | null>(null);
   const [isUpdatingSpot, setIsUpdatingSpot] = useState(false);
+  const [isDeletingSpot, setIsDeletingSpot] = useState(false);
+  const [deletingLogId, setDeletingLogId] = useState<string | null>(null);
 
   // ベース地図・レイヤー表示ステート
   const [baseMap, setBaseMap] = useState<'pale' | 'photo'>('pale');
@@ -681,7 +683,7 @@ export default function SuimyakuMapPage() {
       }));
       setSpots(normalized);
       setSelectedSpot((prev) =>
-        prev ? normalized.find((item) => item.id === prev.id) || prev : null
+        prev ? normalized.find((item) => item.id === prev.id) || null : null
       );
     }
   }, []);
@@ -1586,6 +1588,64 @@ export default function SuimyakuMapPage() {
     }
   };
 
+  // スポット自体の削除実行
+  const handleDeleteSpot = async () => {
+    if (!selectedSpot || isDeletingSpot) return;
+    if (!requireLogin('スポットを削除するにはログインが必要です。')) return;
+
+    const meisuiEra = getMeisuiEra(selectedSpot.description);
+    const confirmMsg = meisuiEra
+      ? `「${selectedSpot.name}」を削除しますか？\n※この地点は「${meisuiEra}」のデータです。削除すると紐づく観測記録と投票もすべて消去され、元に戻せません。`
+      : `「${selectedSpot.name}」を地図から削除しますか？\n※紐づく観測記録や投票もすべて削除され、元に戻せません。`;
+
+    if (!window.confirm(confirmMsg)) return;
+
+    setIsDeletingSpot(true);
+    setEditError(null);
+
+    try {
+      const { error } = await supabase.rpc('delete_spring_spot', {
+        p_spot_id: selectedSpot.id,
+      });
+
+      if (error) {
+        setEditError(`削除エラー: ${error.message}`);
+        return;
+      }
+
+      setIsEditingSpot(false);
+      setSelectedSpot(null);
+      setSpotLogs([]);
+      await fetchSpots();
+    } catch (err) {
+      setEditError(`通信エラー: ${err instanceof Error ? err.message : '削除に失敗しました'}`);
+    } finally {
+      setIsDeletingSpot(false);
+    }
+  };
+
+  // 観測帳の個別記録削除
+  const handleDeleteLog = async (logId: string) => {
+    if (!selectedSpot || deletingLogId) return;
+    if (!requireLogin('観測記録を削除するにはログインが必要です。')) return;
+
+    if (!window.confirm('この観測記録を削除しますか？')) return;
+
+    setDeletingLogId(logId);
+    try {
+      const { error } = await supabase.rpc('delete_discharge_log', {
+        p_log_id: logId,
+      });
+
+      if (!error) {
+        await fetchLogs(selectedSpot.id);
+        await fetchSpots();
+      }
+    } finally {
+      setDeletingLogId(null);
+    }
+  };
+
   // クイック記録フォームを開く
   const handleOpenLogForm = () => {
     if (!requireLogin('水辺の記録を投稿するにはログインが必要です。')) return;
@@ -1695,7 +1755,7 @@ export default function SuimyakuMapPage() {
             <div>
               <div className="flex items-baseline gap-1.5">
                 <span className="font-[family-name:var(--font-shippori)] text-base leading-tight font-extrabold tracking-wider text-[#0f233c]">
-                  　　澪標
+                    澪標
                 </span>
                 <span className="font-[family-name:var(--font-mono)] text-[9px] font-bold tracking-widest text-[#7a6f5d]">
                   FIELD MAP
@@ -2463,7 +2523,7 @@ export default function SuimyakuMapPage() {
         </div>
       )}
 
-      {/* スポット詳細 ＆ 1クリック評価札 ＆ 位置調整編集 ＆ クイック記録パネル */}
+      {/* スポット詳細 ＆ 1クリック評価札 ＆ 位置調整・削除 ＆ クイック記録パネル */}
       {selectedSpot && (
         <div className="absolute right-0 bottom-0 left-0 z-20 mx-auto max-h-[86vh] w-full max-w-lg overflow-y-auto rounded-t-2xl border border-[#d4cab8] bg-[#faf7f0] p-5 shadow-2xl md:right-4 md:bottom-4 md:left-auto md:rounded-2xl">
           <div className="mb-2 flex items-start justify-between">
@@ -2506,7 +2566,7 @@ export default function SuimyakuMapPage() {
                   </span>
                 )}
               </div>
-              <div className="mt-1.5 flex items-center gap-2">
+              <div className="mt-1.5 flex flex-wrap items-center gap-2">
                 <h2 className="font-[family-name:var(--font-shippori)] text-xl font-extrabold tracking-wide text-[#0f233c]">
                   {selectedSpot.name}
                 </h2>
@@ -2517,7 +2577,7 @@ export default function SuimyakuMapPage() {
                     className="inline-flex items-center gap-1 rounded-lg border border-[#d4cab8] bg-white px-2 py-1 text-[11px] font-bold text-[#0f233c] shadow-2xs hover:bg-[#ede7da]"
                   >
                     <Pencil className="h-3 w-3 text-[#c53d43]" />
-                    位置・情報を調整
+                    位置・情報を調整 / 削除
                   </button>
                 )}
               </div>
@@ -2639,7 +2699,7 @@ export default function SuimyakuMapPage() {
             </div>
           </div>
 
-          {/* 場所情報＆ピンの位置調整フォーム */}
+          {/* 場所情報＆ピンの位置調整・削除フォーム */}
           {isEditingSpot ? (
             <form
               onSubmit={handleSaveEditSpot}
@@ -2821,11 +2881,24 @@ export default function SuimyakuMapPage() {
                 </button>
                 <button
                   type="submit"
-                  disabled={isUpdatingSpot}
-                  className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-[#c53d43] py-2 text-xs font-bold text-white shadow hover:bg-[#a32e33] disabled:opacity-50"
+                  disabled={isUpdatingSpot || isDeletingSpot}
+                  className="flex flex-1 items-center justify-center gap-1 rounded-xl bg-[#0f233c] py-2 text-xs font-bold text-[#faf7f0] shadow hover:bg-[#1a375c] disabled:opacity-50"
                 >
                   <Check className="h-3.5 w-3.5" />
                   {isUpdatingSpot ? '保存中...' : '位置と変更を保存'}
+                </button>
+              </div>
+
+              {/* スポット削除セクション */}
+              <div className="border-t border-[#e2d9c8] pt-3">
+                <button
+                  type="button"
+                  onClick={handleDeleteSpot}
+                  disabled={isDeletingSpot || isUpdatingSpot}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-[#e5a9ac] bg-[#fdf2f2] py-2 text-xs font-bold text-[#8f1d22] transition hover:bg-[#fbe3e4] disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  {isDeletingSpot ? '削除中...' : 'この水辺スポットを削除する'}
                 </button>
               </div>
             </form>
@@ -2862,13 +2935,24 @@ export default function SuimyakuMapPage() {
                     key={log.id}
                     className="rounded-xl border border-[#dfd6c5] bg-[#fdfbf7] p-3 text-xs"
                   >
-                    <div className="flex items-center justify-between font-bold">
+                    <div className="flex items-center justify-between gap-2 font-bold">
                       <span className="text-[#0f233c]">
                         {STATUS_META[log.flow_status]?.label || log.flow_status}
                       </span>
-                      <span className="font-mono text-[11px] text-[#7a6f5d]">
-                        {formatDateTime(log.observed_at)}
-                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono text-[11px] text-[#7a6f5d]">
+                          {formatDateTime(log.observed_at)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteLog(log.id)}
+                          disabled={deletingLogId === log.id}
+                          title="この観測記録を削除"
+                          className="rounded p-1 text-[#9a8f7e] transition hover:bg-[#fdf2f2] hover:text-[#c53d43] disabled:opacity-40"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                     {log.author_name && (
                       <div className="mt-0.5 text-[10px] text-[#6b6254]">
