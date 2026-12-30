@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as maplibregl from 'maplibre-gl';
@@ -1695,7 +1695,7 @@ export default function SuimyakuMapPage() {
             <div>
               <div className="flex items-baseline gap-1.5">
                 <span className="font-[family-name:var(--font-shippori)] text-base leading-tight font-extrabold tracking-wider text-[#0f233c]">
-                  澪標
+                  　　澪標
                 </span>
                 <span className="font-[family-name:var(--font-mono)] text-[9px] font-bold tracking-widest text-[#7a6f5d]">
                   FIELD MAP
