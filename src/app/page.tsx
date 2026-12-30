@@ -1388,7 +1388,7 @@ export default function SuimyakuMapPage() {
             <div>
               <div className="flex items-baseline gap-1.5">
                 <span className="font-[family-name:var(--font-shippori)] text-base leading-tight font-extrabold tracking-wider text-[#0f233c]">
-                  　　澪標
+                  澪標
                 </span>
                 <span className="font-[family-name:var(--font-mono)] text-[9px] font-bold tracking-widest text-[#7a6f5d]">
                   FIELD MAP
@@ -1903,7 +1903,7 @@ export default function SuimyakuMapPage() {
                   <input
                     type="text"
                     required
-                    placeholder="例：水辺ウォッチャー"
+                    placeholder="例：雨量降太郎"
                     value={authDisplayName}
                     onChange={(e) => setAuthDisplayName(e.target.value)}
                     className="w-full rounded-lg border border-[#cfc4b0] bg-white px-3 py-2 text-sm"
